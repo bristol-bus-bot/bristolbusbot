@@ -68,7 +68,7 @@ LIVE_TIMETABLE_SUMMARY = "live-timetable-summary.json.gz"
 # The live timetable and the size the Pi accepts (timetable_delivery's
 # MAX_DATABASE_BYTES; a test keeps the two equal). For the size trend (#130).
 LIVE_TIMETABLE = Path("/var/lib/bristolbusbot/pipeline/timetable.db")
-TIMETABLE_LIMIT_BYTES = 768 * 1024 * 1024
+TIMETABLE_LIMIT_BYTES = 256 * 1024 * 1024
 SERVICES = ("bbb-site.service", "bbb-collector.service", "bbb-bot.service",
             "bbb-tunnel.service")
 JOB_MAX_AGE_HOURS = {
@@ -107,6 +107,8 @@ BRISTOL_TZ = ZoneInfo("Europe/London")
 TIMETABLE_RUN_URL = (
     "https://github.com/bristol-bus-bot/bristolbusbot/actions/runs/{}")
 EDITORIAL_STATE = Path("/var/lib/bristolbusbot-editorial/state.json")
+EDITORIAL_CONTEXT = Path(os.getenv(
+    "BBB_EDITORIAL_CONTEXT", "/var/lib/bristolbusbot-editorial/editorial-context.json"))
 EDITORIAL_FILE_URL = (
     "https://github.com/bristol-bus-bot/bristolbusbot/blob/main/"
     "bot/data/editorial-context.json")
@@ -449,10 +451,45 @@ def _not_older(left: object, right: object) -> bool:
         return True
 
 
+# A live file this much newer than the last automatic acceptance was put on
+# by hand (push.py --timetable). Automatic promotion records its acceptance
+# after the file is in place, so it never trips this.
+HAND_INSTALL_MARGIN_S = 600
+
+
+def newest_accepted(accepted: object, live: Path | None = None) -> object:
+    """The automatic acceptance, or the live file's install if that is newer.
+
+    ``push.py --timetable`` replaces the live file without touching the
+    automatic promotion record, so the daily message kept the older date.
+    The live file's modification time is when it was uploaded."""
+    live = live or LIVE_TIMETABLE
+    try:
+        installed = datetime.fromtimestamp(live.stat().st_mtime, timezone.utc)
+    except OSError:
+        return accepted
+    known = accepted.get("accepted_at") if isinstance(accepted, dict) else None
+    if known:
+        try:
+            when = datetime.fromisoformat(str(known).replace("Z", "+00:00"))
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+        except ValueError:
+            when = None
+        if when is not None and                 (installed - when).total_seconds() <= HAND_INSTALL_MARGIN_S:
+            return accepted
+    return {"accepted_at": installed.isoformat(), "source": "by_hand",
+            "automatic": accepted if isinstance(accepted, dict) else None}
+
+
 def timetable_automation_check() -> tuple[dict, list[str]]:
     """Correlate shadow and promotion as one causal transaction."""
     delivery, delivery_issues = timetable_delivery_check()
     promotion, promotion_issues = timetable_promotion_check()
+    promotion = dict(promotion)
+    if "last_accepted" in promotion or LIVE_TIMETABLE.exists():
+        promotion["last_accepted"] = newest_accepted(
+            promotion.get("last_accepted"))
     provisional_issues = [item for item in promotion_issues
                           if item in {'timetable:provisional-holiday-due',
                                       'timetable:operator-missing'}]
@@ -1692,6 +1729,27 @@ def _entry_date(entry: dict, field: str) -> date | None:
         return None
 
 
+def editorial_reviews(today: date | None = None, path: Path | None = None) -> dict:
+    today = today or utcnow().astimezone(BRISTOL_TZ).date()
+    try:
+        document = json.loads((path or EDITORIAL_CONTEXT).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(document, dict):
+        return {}
+    overdue = []
+    for section in ("facts", "occasions"):
+        entries = document.get(section)
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if isinstance(entry, dict):
+                due = _entry_date(entry, "review_due")
+                if due is not None and due < today:
+                    overdue.append(due)
+    return {"count": len(overdue), "oldest_due": min(overdue).isoformat() if overdue else None}
+
+
 def expired_source_corrections(today: date | None = None,
                                path: Path | None = None) -> list[dict]:
     """Entries past their expiry date. The build skips them by itself, so
@@ -1890,6 +1948,18 @@ def timetable_size(path: Path | None = None) -> dict | None:
     return {"bytes": size, "limit_bytes": TIMETABLE_LIMIT_BYTES}
 
 
+DAILY_EXPORT_STATUS = STATE / "daily-export.json"
+
+
+def daily_export(path: Path | None = None) -> dict | None:
+    """The nightly export's own status file (#152): parts, days, reasons."""
+    try:
+        value = json.loads((path or DAILY_EXPORT_STATUS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
 def timetable_problem_sentence(automation: dict) -> str | None:
     """What happened to a rejected timetable, in the alert's own words."""
     if automation.get("status") != "failed":
@@ -2040,6 +2110,7 @@ def main() -> int:
         "locality_automation": locality_automation,
         "blurb_generation": blurb_generation,
         "editorial_refresh": editorial_refresh,
+        "editorial_reviews": editorial_reviews(),
         "feed": {"last_success_at": feed_at,
                  "age_seconds": round(feed_age, 1) if feed_age is not None else None},
         "audit": {"latest_rollup_service_date": audit_day,
@@ -2060,6 +2131,7 @@ def main() -> int:
         # Plain words for the daily message, so it never prints job names or
         # codes, and says the same thing as the immediate alert (#141).
         "timetable_size": timetable_size(),
+        "daily_export": daily_export(),
         "failures": job_failure_sentences(
             {name: check for name, check in jobs.items() if name != "timetable-automation"}),
         "timetable_problem": timetable_problem_sentence(timetable_automation),

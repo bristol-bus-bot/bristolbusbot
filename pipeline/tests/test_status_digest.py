@@ -301,6 +301,17 @@ def test_moving_occasions_without_next_years_dates_are_flagged(tmp_path):
     assert status_digest.moving_occasion_lines(date(2027, 4, 28), tmp_path / "missing.json") == []
 
 
+def test_daily_message_shows_editorial_reviews_only_when_overdue(tmp_path, monkeypatch):
+    monkeypatch.setattr(status_digest, "EDITORIAL_CONTEXT", tmp_path / "missing.json")
+    today = date(2026, 11, 20)
+    snapshot = {"editorial_reviews": {"count": 1, "oldest_due": "2026-10-15"}}
+    message = status_digest.daily_message(snapshot, today=today, history=tmp_path)
+    assert "*Today*\n- Facts due a check: 1 (oldest due 15 Oct)" in message
+    snapshot["editorial_reviews"] = {"count": 0, "oldest_due": None}
+    assert "Facts due a check" not in status_digest.daily_message(
+        snapshot, today=today, history=tmp_path)
+
+
 def test_daily_phone_summary_only_says_the_state(monkeypatch):
     monkeypatch.setattr(status_digest, "recovery_status", lambda s, t=None: ([], []))
     assert status_digest.phone_summary({"status": "ok", "issues": []}) == (
@@ -354,6 +365,7 @@ def quiet_snapshot():
 
 def quiet_state(snapshot):
     return {"fingerprints": status_digest._progress_fingerprints(snapshot),
+            "standing_counts_version": status_digest.STANDING_COUNTS_VERSION,
             "counts": status_digest.standing_counts(snapshot),
             "sent_at": "2026-11-14T08:00:00+00:00"}
 
@@ -440,7 +452,40 @@ def test_standing_notes_appear_only_when_their_count_changes():
     assert status_digest.change_lines(snapshot, state) == []
     snapshot["collector_anomaly"]["detectors"]["extreme_delays"]["count"] = 14
     assert status_digest.change_lines(snapshot, state) == [
-        "Odd readings for Claude to look at (clues, not faults): 14, up from 9."]
+        "Odd readings in the last 48 hours: 14 flags (very late or early 14), up from 9. "
+        "These need a person to check them."]
+
+
+def test_standing_notes_exclude_origins_and_ignore_old_comparisons():
+    snapshot = {
+        "collector_anomaly": {"status": "attention", "detectors": {
+            "excluded_origin_timing_points": {"count": 399},
+            "extreme_delays": {"count": 2},
+            "gps_near_match_gate": {"count": 10},
+            "gps_distance_m": {"count": 700},
+        }},
+        "data_health": {"status": "warning", "weekly_missing_details": {
+            "distinct_buses": 1, "missing_livery": 1, "missing_descriptions": 1,
+        }},
+    }
+    previous = {"counts": {"missing_details": 99, "odd_readings": 300}}
+    assert status_digest.change_lines(snapshot, previous) == [
+        "Buses seen in the last 7 days without full details: 1 distinct bus "
+        "(livery unknown 1, missing descriptions 1). "
+        "The weekly fleet refresh can fill source gaps. New buses get descriptions automatically (up to 60 a month); older buses do not.",
+        "Odd readings in the last 48 hours: 12 flags (far from the stop 10, very late or early 2). "
+        "These need a person to check them.",
+    ]
+
+
+def test_quiet_standing_notes_are_omitted_even_after_a_busier_day():
+    snapshot = {"collector_anomaly": {"status": "ok", "detectors": {
+        "excluded_origin_timing_points": {"count": 399},
+    }}, "data_health": {"status": "clean", "weekly_missing_details": {"distinct_buses": 0}}}
+    previous = {"standing_counts_version": status_digest.STANDING_COUNTS_VERSION,
+                "counts": {"missing_details": 1, "odd_readings": 9}}
+    assert status_digest.standing_counts(snapshot) == {"missing_details": 0, "odd_readings": 0}
+    assert status_digest.change_lines(snapshot, previous) == []
 
 
 def test_warnings_name_what_is_coming_up():
@@ -491,3 +536,36 @@ def test_the_timetable_size_is_shown_on_mondays_with_the_weekly_change():
     snapshot["timetable_size"]["bytes"] = 760 * 1024 * 1024
     assert any("over 90% of the 768 MiB the Pi accepts" in line
                for line in status_digest.problems(snapshot, date(2026, 11, 17)))
+
+
+def test_daily_export_line_says_which_part_failed_and_why():
+    """#152: one plain line; each part reported on its own."""
+    today = date(2026, 11, 20)
+    ok = {"finished_at": "2026-11-20T07:46:00+00:00", "parts": {
+        "readings": {"ok": True, "days_left": 3}, "rare-workings": {"ok": True, "days_left": 0},
+        "writer-drafts": {"ok": True}, "reports": {"ok": True}}}
+    assert status_digest.daily_export_lines({"daily_export": ok}, today) == [
+        "Data export for the PC: readings, rare workings, writer drafts and reports all sent; "
+        "3 catch-up days still to go."]
+    failed = json.loads(json.dumps(ok))
+    failed["parts"]["reports"] = {"ok": False, "reason": "secret_scan_finding"}
+    assert status_digest.daily_export_lines({"daily_export": failed}, today) == [
+        "Data export for the PC: reports failed because the secret scan flagged its contents; "
+        "readings, rare workings and writer drafts sent."]
+    unset = {"finished_at": "2026-11-20T07:46:00+00:00", "parts": {
+        name: {"ok": False, "reason": "store_not_configured"}
+        for name in ("readings", "rare-workings", "writer-drafts", "reports")}}
+    assert status_digest.daily_export_lines({"daily_export": unset}, today) == [
+        "Data export for the PC: not running yet, the private store is not set up."]
+    stale = {**ok, "finished_at": "2026-11-17T07:46:00+00:00"}
+    assert status_digest.daily_export_lines({"daily_export": stale}, today) == [
+        "Data export for the PC: no run since 2026-11-17."]
+    assert status_digest.daily_export_lines({}, today) == []
+
+
+def test_timetable_put_on_by_hand_is_named(monkeypatch, tmp_path):
+    snapshot = quiet_snapshot()
+    snapshot["timetable_automation"]["last_accepted"] = {
+        "accepted_at": "2026-11-24T01:19:10+00:00", "source": "by_hand"}
+    line = status_digest.timetable_today_line(snapshot, date(2026, 11, 25))
+    assert line == "Timetable: current, put on by hand 24 Nov."

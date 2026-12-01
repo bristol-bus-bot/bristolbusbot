@@ -502,17 +502,43 @@ def _days_since(value: object, today: date) -> int | None:
     return max(0, (today - moment).days)
 
 
+STANDING_COUNTS_VERSION = 2
+
+
+def weekly_missing_details(snapshot: dict) -> dict:
+    report = _dict(snapshot.get("data_health"))
+    if report.get("status") in {"unavailable", "stale"}:
+        return {}
+    return _dict(report.get("weekly_missing_details"))
+
+
+def odd_reading_counts(snapshot: dict) -> dict[str, int] | None:
+    anomalies = _dict(snapshot.get("collector_anomaly"))
+    if str(anomalies.get("status") or "unavailable") in {"unavailable", "stale"}:
+        return None
+    detectors = _dict(anomalies.get("detectors"))
+
+    def count(name: str) -> int:
+        return _count(_dict(detectors.get(name)).get("count"))
+
+    speed_detector = ("timetable_stop_transition_speeds"
+                      if "timetable_stop_transition_speeds" in detectors
+                      else "impossible_implied_speeds")
+    return {
+        "very late or early": count("extreme_delays"),
+        "stops in reverse order": count("backwards_stop_progress"),
+        "impossible speed": count(speed_detector),
+        "bus on two journeys at once": count("overlapping_vehicle_trips"),
+        "far from the stop": count("gps_near_match_gate"),
+    }
+
+
 def standing_counts(snapshot: dict) -> dict[str, int | None]:
     """The counts behind the two standing notes, for day-to-day comparison."""
-    summary = _dict(_dict(snapshot.get("data_health")).get("summary"))
-    missing = (_count(summary.get("missing_fleet")) + _count(summary.get("missing_livery"))
-               + sum(_count(value) for value in _dict(summary.get("missing_blurbs")).values()))
-    anomalies = _dict(snapshot.get("collector_anomaly"))
-    odd = None
-    if str(anomalies.get("status") or "unavailable") not in {"unavailable", "stale"}:
-        odd = sum(_count(_dict(item).get("count"))
-                  for item in _dict(anomalies.get("detectors")).values())
-    return {"missing_details": missing if summary else None, "odd_readings": odd}
+    missing = weekly_missing_details(snapshot).get("distinct_buses")
+    odd = odd_reading_counts(snapshot)
+    return {"missing_details": _count(missing) if missing is not None else None,
+            "odd_readings": sum(odd.values()) if odd is not None else None}
 
 
 def timetable_days_failing(snapshot: dict, today: date) -> int | None:
@@ -590,6 +616,8 @@ def timetable_today_line(snapshot: dict, today: date) -> str | None:
     age = _days_since(accepted.get("accepted_at"), today)
     if when is None or age is None or age > TIMETABLE_MAX_AGE_DAYS:
         return None    # reported as a problem instead
+    if accepted.get("source") == "by_hand":
+        return f"Timetable: current, put on by hand {when}."
     return f"Timetable: current, last updated {when}."
 
 
@@ -614,24 +642,85 @@ def timetable_size_lines(snapshot: dict, previous_state: dict, today: date) -> l
     return [line + "."]
 
 
+DAILY_EXPORT_NAMES = {"readings": "readings", "rare-workings": "rare workings",
+                      "writer-drafts": "writer drafts", "reports": "reports"}
+DAILY_EXPORT_REASONS = {
+    "store_not_configured": "the private store is not set up yet",
+    "push_failed": "it could not reach the private store",
+    "source_missing": "its source file is missing",
+    "source_unreadable": "its source could not be read",
+    "source_table_missing": "a table it needs is missing",
+    "query_would_scan": "it would have had to read a whole table, so it stopped",
+    "secret_scan_finding": "the secret scan flagged its contents",
+    "file_too_large": "the file was larger than allowed",
+}
+
+
+def daily_export_lines(snapshot: dict, today: date) -> list[str]:
+    """One plain line on the nightly small data export (#152)."""
+    status = _dict(snapshot.get("daily_export"))
+    if not status:
+        return []
+    try:
+        finished = datetime.fromisoformat(str(status.get("finished_at")))
+        stale = (today - finished.astimezone(timezone.utc).date()).days > 1
+    except ValueError:
+        stale = True
+    if stale:
+        return ["Data export for the PC: no run since "
+                f"{str(status.get('finished_at'))[:10]}."]
+    parts = _dict(status.get("parts"))
+    failed = {name: _dict(part) for name, part in parts.items() if not _dict(part).get("ok")}
+    left = sum(_count(_dict(part).get("days_left")) or 0 for part in parts.values())
+    sent = [label for name, label in DAILY_EXPORT_NAMES.items() if name in parts and name not in failed]
+    sent_names = f"{', '.join(sent[:-1])} and {sent[-1]}" if len(sent) > 1 else "".join(sent)
+    if not failed:
+        if not sent_names:
+            return []
+        line = f"Data export for the PC: {sent_names} all sent"
+        return [line + (f"; {left} catch-up days still to go." if left else ".")]
+    reasons = {_dict(part).get("reason") for part in failed.values()}
+    if reasons == {"store_not_configured"}:
+        return ["Data export for the PC: not running yet, the private store is not set up."]
+    failures = "; ".join(
+        f"{DAILY_EXPORT_NAMES.get(name, name)} failed because "
+        f"{DAILY_EXPORT_REASONS.get(str(part.get('reason')), 'of an unexpected error')}"
+        for name, part in failed.items())
+    return [f"Data export for the PC: {failures}"
+            + (f"; {sent_names} sent." if sent_names else ".")]
+
+
 def change_lines(snapshot: dict, previous_state: dict) -> list[str]:
     """Standing notes only when their count changed since yesterday."""
-    before = _dict(previous_state.get("counts"))
+    before = (_dict(previous_state.get("counts"))
+              if previous_state.get("standing_counts_version") == STANDING_COUNTS_VERSION
+              else {})
     now = standing_counts(snapshot)
+    missing = weekly_missing_details(snapshot)
+    odd = odd_reading_counts(snapshot) or {}
+    notes = (
+        ("missing_details", "Buses seen in the last 7 days without full details",
+         ("distinct bus", "distinct buses"), {
+             "no fleet record": _count(missing.get("missing_fleet")),
+             "livery unknown": _count(missing.get("missing_livery")),
+             "missing descriptions": _count(missing.get("missing_descriptions")),
+         }, "The weekly fleet refresh can fill source gaps. New buses get descriptions automatically (up to 60 a month); older buses do not."),
+        ("odd_readings", "Odd readings in the last 48 hours", ("flag", "flags"), odd,
+         "These need a person to check them."),
+    )
     lines = []
-    labels = {
-        "missing_details": "Buses still missing source details or descriptions",
-        "odd_readings": "Odd readings for Claude to look at (clues, not faults)",
-    }
-    for key, label in labels.items():
+    for key, label, units, kinds, action in notes:
         current, earlier = now.get(key), before.get(key)
-        if current is None or current == earlier:
+        if not current or current == earlier:
             continue
-        if earlier is None:
-            lines.append(f"{label}: {current}.")
-        else:
+        breakdown = ", ".join(f"{name} {count:,}" for name, count in
+                              sorted(kinds.items(), key=lambda item: -item[1]) if count)
+        change = ""
+        if isinstance(earlier, int):
             direction = "up" if current > earlier else "down"
-            lines.append(f"{label}: {current}, {direction} from {earlier}.")
+            change = f", {direction} from {earlier:,}"
+        unit = units[0] if current == 1 else units[1]
+        lines.append(f"{label}: {current:,} {unit} ({breakdown}){change}. {action}")
     return lines
 
 
@@ -738,15 +827,21 @@ def daily_message(snapshot: dict, previous_state: dict | None = None,
     notes = [str(note) for note in snapshot.get("notes") or []
              if isinstance(snapshot.get("notes"), list)]
     timetable_note = timetable_today_line(snapshot, today)
+    reviews = _dict(snapshot.get("editorial_reviews"))
+    overdue_count = _count(reviews.get("count"))
+    oldest_due = _day(reviews.get("oldest_due"))
     if any(line.startswith("Timetable updates have been rejected") for line in found):
         timetable_note = None    # already said under the problem
     today_items = [
         *([timetable_note] if timetable_note else []),
         *change_lines(snapshot, previous_state),
         *timetable_size_lines(snapshot, previous_state, today),
+        *daily_export_lines(snapshot, today),
         *notes,
         *published_description_lines(today, history, since),
         *moving_occasion_lines(today),
+        *([f"Facts due a check: {overdue_count} (oldest due {oldest_due})"]
+          if overdue_count > 0 and oldest_due else []),
     ]
     lines = [":bus: *Bristol Bus Bot - daily update*", "", overall_line(snapshot, found)]
     if found:
@@ -773,6 +868,7 @@ def _write_state(snapshot: dict, previous: dict | None = None) -> None:
         "schema_version": 2,
         "sent_at": datetime.now(timezone.utc).isoformat(),
         "fingerprints": _progress_fingerprints(snapshot),
+        "standing_counts_version": STANDING_COUNTS_VERSION,
         "counts": standing_counts(snapshot),
         "timetable_bytes": _size_history(snapshot, previous),
     }

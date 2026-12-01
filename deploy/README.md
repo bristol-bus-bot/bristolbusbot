@@ -151,6 +151,63 @@ workstation, passed in a command argument or printed. A site code deployment
 requires the key to be present in `/etc/bristolbusbot/site.env` and refuses to
 proceed when it is missing.
 
+### Nightly small data export (use this instead)
+
+Fresh data for the PC comes from the Pi's own nightly job, not from anything
+run by hand (planning #152). At 07:45, after the rollup and the publish,
+`bbb-daily-export.service` exports four parts and pushes each export as its
+own branch to the private repository `bristol-bus-bot/bristolbusbot-daily-data`.
+It uses a deploy key, the same way the audit publish pushes the public site.
+
+| Folder | What | For |
+|---|---|---|
+| `readings/` | One service day: timing-point readings, expected trips, coverage and summary rows, matching receipts, poll health (gzipped SQLite) | analysis on the PC |
+| `rare-workings/` | The bot's rare-working shadow observations first seen that day (gzipped JSON lines) | #67 |
+| `writer-drafts/` | The writer's training drafts added since the last export (gzipped JSON lines) | #93 |
+| `reports/` | The latest collector anomaly and data health snapshots, both unchanged JSON files in a timestamped folder | #154 |
+
+Each part succeeds or fails on its own, and the 08:00 daily update says so in
+one line. Missed readings and rare-working days are caught up a few per
+night. The report pair is exported together from the latest snapshots.
+Branches older than 120 days are deleted by the same job. Every
+file passes `scripts/scan_secrets.py`'s patterns before it leaves the Pi.
+
+On the PC, from the repository root:
+
+```powershell
+python deploy\get_daily_exports.py --combine
+```
+
+This downloads any days not yet in `C:\dev\bbb-research\daily\` using your
+own GitHub sign-in. `--combine` rebuilds `daily\readings-combined.db`.
+
+It runs by itself: a Windows scheduled task, **BristolBusBot daily exports**,
+runs it with `--combine --log --once-a-day` when Tom signs in, when he unlocks
+the PC, and every hour while the PC is on. Only the first successful run of
+the day does any work; the rest exit at once, and a failed run is tried again
+at the next trigger. A single 09:00 run was tried first, but on 24 and 25 Nov
+2026 the laptop was asleep at 09:00 and never caught up. It runs only while
+Tom is signed in, so it uses his own GitHub sign-in. Each working run appends
+one short result to `daily\get-daily-exports.log`. A scheduled task was
+chosen over a note for assistants because it doesn't depend on anyone
+starting a session.
+
+To set it up again on a new PC (PowerShell, from the repository root):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\register_daily_exports_task.ps1
+```
+
+**One-time setup** (Tom, once). Until it is done the job records "store not
+set up" and nothing else is affected:
+
+1. Create the private repository `bristol-bus-bot/bristolbusbot-daily-data`
+   on GitHub, empty.
+2. On the Pi, as the deploy user, make its key:
+   `ssh-keygen -t ed25519 -N "" -C bbb-daily-export -f ~/.ssh/bbb_daily_export`
+3. Add `~/.ssh/bbb_daily_export.pub` to that repository's deploy keys, with
+   **Allow write access** ticked.
+
 ### Private collector research dataset
 
 **An assistant must not run this export.** It builds a large copy on the Pi
