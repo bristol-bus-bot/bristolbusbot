@@ -27,7 +27,6 @@
     "experimentalDecorators": false,
     "emitDecoratorMetadata": false,
     "useDefineForClassFields": true,
-    "preserveValueImports": false,
     "isolatedModules": true,
     "verbatimModuleSyntax": true
   },
