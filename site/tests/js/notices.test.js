@@ -33,6 +33,16 @@ test('notice content is text and dates use UK time', () => {
     assert.doesNotMatch(JSON.stringify(uncertain), /09:30/);
 });
 
+test('cards drop the feed prefix and use short labels', () => {
+    dom();
+    const text = JSON.stringify(noticeCard({ ...notice, summary: 'Live Traffic Update: Lower Maudlin Street' }));
+    assert.match(text, /"text":"Lower Maudlin Street"/);
+    assert.match(text, /"text":"Now"/);
+    assert.match(text, /"text":"West of England ↗"/);
+    assert.doesNotMatch(text, /Live Traffic Update|Published for now|Source:/);
+    assert.match(text, /09:30 – /);
+});
+
 test('late response cannot overwrite a newer selection or a cleared panel', async () => {
     dom();
     const host = node(), pending = [];
@@ -103,7 +113,7 @@ test('board shows a banner that opens the first notice card', async () => {
     assert.ok(!card.open);
     banner.onclick();
     assert.equal(card.open, true);
-    assert.match(JSON.stringify(host.children.at(-1)), /Other disruption may not be listed/);
+    assert.equal(host.children.length, 3);
 });
 
 test('route selections and current notices get the urgent banner', async () => {

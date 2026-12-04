@@ -4,11 +4,14 @@ const date = new Intl.DateTimeFormat('en-GB', {
     timeZone: 'Europe/London', weekday: 'short', day: 'numeric', month: 'short',
     hour: '2-digit', minute: '2-digit',
 });
-const labels = { current: 'Published for now', upcoming: 'Upcoming', uncertain: 'Check dates with source' };
+const labels = { current: 'Now', upcoming: 'Upcoming', uncertain: 'Check dates with source' };
+
+// The West of England feed starts every summary with this; it adds nothing.
+const title = summary => String(summary ?? '').replace(/^\s*live traffic update\s*:\s*/i, '');
 
 export function noticeCard(notice) {
     return el('details', { class: 'travel-notice' }, [
-        el('summary', {}, [el('span', { class: 'notice-state' }, [labels[notice.status]]), notice.summary]),
+        el('summary', {}, [el('span', { class: 'notice-state' }, [labels[notice.status]]), title(notice.summary)]),
         notice.status === 'uncertain'
             ? el('p', { class: 'notice-caution' }, ['The supplied dates are incomplete or inconsistent. Check the original notice before travelling.'])
             : el('ul', { class: 'notice-dates' }, notice.periods.map(p => el('li', {}, [
@@ -16,7 +19,7 @@ export function noticeCard(notice) {
             ]))),
         el('p', {}, [notice.description]),
         notice.advice && notice.advice !== notice.description ? el('p', {}, [notice.advice]) : null,
-        el('a', { href: notice.url, target: '_blank' }, [`Source: ${notice.source} ↗`]),
+        el('a', { href: notice.url, target: '_blank' }, [`${notice.source} ↗`]),
         notice.updated_at ? el('p', { class: 'notice-updated' }, [`Notice updated ${date.format(new Date(notice.updated_at))}`]) : null,
     ]);
 }
@@ -96,7 +99,6 @@ export function createNoticeController(host, fetcher = fetch, clock = Date.now, 
             host.replaceChildren(...(cards.length ? [
                 separate ? null : banner,
                 el('h3', {}, [`Travel notices · ${cards.length}`]), ...cards,
-                el('p', { class: 'notice-updated' }, ['Published closures and diversions. Other disruption may not be listed. Times are UK local time.']),
             ].filter(Boolean) : []));
             host.hidden = !cards.length;
         } catch {
