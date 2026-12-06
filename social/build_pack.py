@@ -427,16 +427,43 @@ def _recent_departures(conn: sqlite3.Connection | None, post: dict,
     stop_code = post.get("stopCode")
     if conn is None or not stop_code:
         return [current]
+    cols = {
+        str(row[1])
+        for row in conn.execute("PRAGMA table_info(timepoint_observations)")
+    }
+    event_ts = post.get("eventTimestamp")
+    clauses = [
+        "stop_code = ?",
+        "observed_delay_s IS NOT NULL",
+        "gps_distance_m IS NOT NULL AND gps_distance_m <= 150",
+        "(recorded_at IS NULL OR julianday(recorded_at) <= julianday(?))",
+    ]
+    params: list[object] = [stop_code, event_ts]
+    if "service_date" in cols and event_ts:
+        try:
+            parsed = datetime.fromisoformat(
+                str(event_ts).replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            from zoneinfo import ZoneInfo
+            anchor_day = parsed.astimezone(ZoneInfo("Europe/London")).date()
+        except ValueError:
+            anchor_day = None
+        if anchor_day is not None:
+            start_day = (anchor_day - timedelta(days=2)).strftime("%Y%m%d")
+            end_day = (anchor_day + timedelta(days=1)).strftime("%Y%m%d")
+            clauses.append("service_date BETWEEN ? AND ?")
+            params.extend((start_day, end_day))
+    if "is_origin" in cols:
+        clauses.append("COALESCE(is_origin, 0) = 0")
+    where_sql = "\n              AND ".join(clauses)
     rows = conn.execute(
-        """SELECT observed_delay_s, siri_journey_ref, vehicle_ref
-             FROM timepoint_observations
-            WHERE stop_code = ?
-              AND observed_delay_s IS NOT NULL
-              AND gps_distance_m IS NOT NULL AND gps_distance_m <= 150
-              AND (recorded_at IS NULL OR julianday(recorded_at) <= julianday(?))
-            ORDER BY recorded_at DESC
-            LIMIT ?""",
-        (stop_code, post["eventTimestamp"], limit),
+        f"""SELECT observed_delay_s, siri_journey_ref, vehicle_ref
+              FROM timepoint_observations
+             WHERE {where_sql}
+             ORDER BY recorded_at DESC
+             LIMIT ?""",
+        (*params, limit),
     ).fetchall()
     values = []
     matched = False
