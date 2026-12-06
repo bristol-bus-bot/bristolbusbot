@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import statistics
 from collections import defaultdict
+from datetime import datetime, timezone
 
 import route_split
 
@@ -27,6 +28,21 @@ def _hour(scheduled_local) -> int | None:
         return int(str(scheduled_local)[11:13])
     except (TypeError, ValueError):
         return None
+
+
+def _sort_key(scheduled_local, hour: int) -> tuple[int, datetime | int]:
+    text = str(scheduled_local).strip()
+    if text.endswith(("Z", "z")):
+        text = f"{text[:-1]}+00:00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except (TypeError, ValueError):
+        return (1, hour)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return (0, dt)
 
 
 def build(conn, window, public_route, network_label: str) -> dict[tuple[str, str], dict]:
@@ -49,13 +65,13 @@ def build(conn, window, public_route, network_label: str) -> dict[tuple[str, str
             key = (day, trip)
             if key not in first:
                 label = split.route(operator, route, trip, stop)
-                first[key] = (operator, label, vehicle, int(delay), _hour(scheduled))
+                first[key] = (operator, label, vehicle, int(delay), _hour(scheduled), scheduled)
     except Exception:  # noqa: BLE001 - an optional extra; never blocks the export
         return {}
 
     trips = defaultdict(lambda: {"morning": [], "later": []})
     bus_days = defaultdict(list)
-    for (day, _), (operator, label, vehicle, delay, hour) in first.items():
+    for (day, _), (operator, label, vehicle, delay, hour, scheduled) in first.items():
         if hour is None:
             continue
         for owner in ((operator, label), (network_label, public_route(operator, label, True))):
@@ -64,15 +80,16 @@ def build(conn, window, public_route, network_label: str) -> dict[tuple[str, str
             elif hour in LATER:
                 trips[owner]["later"].append(delay)
         if vehicle:
-            bus_days[(operator, label, day, vehicle)].append((hour, delay))
+            runs = bus_days[(operator, label, day, vehicle)]
+            runs.append((_sort_key(scheduled, hour), len(runs), delay))
 
     later_days = defaultdict(lambda: [0, 0])
     for (operator, label, _, _), runs in bus_days.items():
         if len(runs) < 4:
             continue
-        runs.sort()
+        runs.sort(key=lambda item: item[:2])
         half = len(runs) // 2
-        rose = statistics.median(d for _, d in runs[half:]) - statistics.median(d for _, d in runs[:half]) >= RISE_S
+        rose = statistics.median(d for _, _, d in runs[half:]) - statistics.median(d for _, _, d in runs[:half]) >= RISE_S
         for owner in ((operator, label), (network_label, public_route(operator, label, True))):
             later_days[owner][0] += int(rose)
             later_days[owner][1] += 1
