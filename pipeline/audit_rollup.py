@@ -1998,6 +1998,49 @@ def rollup_frequency(conn, date_str, operators, label, *, commit=True):
     return frequent_count
 
 
+def _has_table(conn, name):
+    return bool(conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        (name,),
+    ).fetchone())
+
+
+def _is_expected_no_service_day(conn, date_str):
+    if not _has_table(conn, "expected_trips"):
+        return False
+    op_ph = ",".join("?" for _ in SHOW_OPERATORS)
+    scheduled = conn.execute(
+        f"""SELECT COUNT(*) FROM expected_trips
+            WHERE service_date = ? AND operator IN ({op_ph})""",
+        (date_str, *SHOW_OPERATORS),
+    ).fetchone()[0]
+    if scheduled:
+        return False
+
+    if _has_table(conn, "expected_snapshot_quality"):
+        cols = {
+            row[1]
+            for row in conn.execute(
+                "PRAGMA table_info(expected_snapshot_quality)"
+            )
+        }
+        count_col = (
+            "trip_count" if "trip_count" in cols
+            else "expected_trips" if "expected_trips" in cols
+            else None
+        )
+        if count_col is not None:
+            row = conn.execute(
+                f"SELECT {count_col} FROM expected_snapshot_quality "
+                "WHERE service_date = ?",
+                (date_str,),
+            ).fetchone()
+            if row is not None:
+                return row[0] == 0
+
+    return date_str.endswith("1225")
+
+
 def rollup_public_day(
         conn, date_str, coverage_valid, geo_index, fleet_index, *,
         allow_large_restatement=False):
@@ -2017,6 +2060,16 @@ def rollup_public_day(
             allow_large_restatement=allow_large_restatement,
         )
         if reports[NETWORK_LABEL].get("skipped"):
+            if (not any(report.get("had_summary") for report in reports.values())
+                    and _is_expected_no_service_day(conn, date_str)):
+                conn.rollback()
+                return {
+                    "skipped_no_service": True,
+                    "reports": reports,
+                    "geo_groups": 0,
+                    "fleet_models": 0,
+                    "frequent_routes": 0,
+                }
             raise RuntimeError(
                 f"refusing public rollup for {date_str}: no retained, "
                 "non-origin raw observations exist; existing public "
@@ -2261,38 +2314,41 @@ def main():
         conn, date_str, coverage_quality["valid"], geo_index, fleet_index,
         allow_large_restatement=allow_large_restatement,
     )
-    for op in SHOW_OPERATORS:
-        print(f"[{op}]")
-        print_report(public_result["reports"][op])
-    print(f"[{NETWORK_LABEL}] whole network")
-    print_report(public_result["reports"][NETWORK_LABEL])
-
-    n = public_result["geo_groups"]
-    match_text = (
-        f"{geo_match['matched']}/{geo_match['eligible']} readings matched"
-        if geo_match["eligible"] else "no eligible readings"
-    )
-    print(f"  geography: {n} area/ward groups rolled up; {match_text}.")
-
-    n = public_result["fleet_models"]
-    print(f"  fleet: {n} models rolled up.")
-
-    n = public_result["frequent_routes"]
-    print(f"  frequency: {n} frequent routes classified.")
-
-    # Timetable fit is an analysis product: a failure here is reported but
-    # never undoes or blocks the published daily figures above.
-    phase("timetable fit")
-    timetable = open_timetable()
-    if timetable is None:
-        print("  timetable fit: skipped, timetable database not found.")
+    if public_result.get("skipped_no_service"):
+        print(f"Rolling up WECA operators for {date_str}: skipped, no scheduled service.")
     else:
-        try:
-            n = rollup_segments_day(conn, timetable, date_str)
-            print(f"  timetable fit: {n} stretch groups.")
-        except Exception as exc:  # noqa: BLE001 - reported, not fatal
-            conn.rollback()
-            print(f"  timetable fit: FAILED ({exc}); published figures unaffected.")
+        for op in SHOW_OPERATORS:
+            print(f"[{op}]")
+            print_report(public_result["reports"][op])
+        print(f"[{NETWORK_LABEL}] whole network")
+        print_report(public_result["reports"][NETWORK_LABEL])
+
+        n = public_result["geo_groups"]
+        match_text = (
+            f"{geo_match['matched']}/{geo_match['eligible']} readings matched"
+            if geo_match["eligible"] else "no eligible readings"
+        )
+        print(f"  geography: {n} area/ward groups rolled up; {match_text}.")
+
+        n = public_result["fleet_models"]
+        print(f"  fleet: {n} models rolled up.")
+
+        n = public_result["frequent_routes"]
+        print(f"  frequency: {n} frequent routes classified.")
+
+        # Timetable fit is an analysis product: a failure here is reported but
+        # never undoes or blocks the published daily figures above.
+        phase("timetable fit")
+        timetable = open_timetable()
+        if timetable is None:
+            print("  timetable fit: skipped, timetable database not found.")
+        else:
+            try:
+                n = rollup_segments_day(conn, timetable, date_str)
+                print(f"  timetable fit: {n} stretch groups.")
+            except Exception as exc:  # noqa: BLE001 - reported, not fatal
+                conn.rollback()
+                print(f"  timetable fit: FAILED ({exc}); published figures unaffected.")
 
     phase("prune")
     if not no_prune:
