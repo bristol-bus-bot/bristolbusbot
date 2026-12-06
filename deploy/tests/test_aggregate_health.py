@@ -286,6 +286,256 @@ def test_locality_age_is_event_driven_but_must_follow_latest_timetable(
     assert issues == ["job:locality-automation"]
 
 
+def test_in_progress_fleet_automation_stays_pending_and_dead_running_job_fails(
+        tmp_path, monkeypatch):
+    state = tmp_path / "monitoring"
+    jobs = state / "jobs"
+    jobs.mkdir(parents=True)
+    marker = tmp_path / "fleet-refresh-enabled"
+    marker.write_text("enabled=now\n", encoding="utf-8")
+    now = datetime.now(timezone.utc)
+    boot = now - timedelta(hours=2)
+    old_ok = (now - timedelta(days=2)).isoformat()
+    pre_boot = (boot - timedelta(minutes=5)).isoformat()
+    post_boot = (now - timedelta(minutes=2)).isoformat()
+
+    promotion = state / "enrichment-fleet-promotion.json"
+    promotion.write_text(json.dumps({
+        "outcome": "accepted", "finished_at": old_ok,
+        "candidate": {"sha256": "a" * 64},
+    }), encoding="utf-8")
+    shadow = state / "fleet-shadow.json"
+    shadow.write_text(json.dumps({
+        "candidate": {"sha256": "b" * 64, "summary": {"records": 2746}},
+        "live": {"sha256": "a" * 64, "summary": {"records": 2605}},
+        "difference": {"added": 1, "removed": 0, "changed": 0},
+    }), encoding="utf-8")
+
+    monkeypatch.setattr(aggregate_health, "STATE", state)
+    monkeypatch.setattr(aggregate_health, "FLEET_REFRESH_MARKER", marker)
+    monkeypatch.setattr(aggregate_health, "FLEET_PROMOTION_STATE", promotion)
+    monkeypatch.setattr(aggregate_health, "FLEET_SHADOW_REPORT", shadow)
+    monkeypatch.setattr(aggregate_health, "boot_started_at", lambda: boot)
+
+    unit_states = {
+        "bbb-fleet-refresh.service": "LoadState=loaded\nActiveState=activating\n",
+        "bbb-fleet-stage.service": "LoadState=loaded\nActiveState=activating\n",
+        "bbb-enrichment-promote@fleet.service": "LoadState=loaded\nActiveState=activating\n",
+    }
+
+    def fake_run(cmd, *args, **kwargs):
+        if cmd[:2] == ["systemctl", "show"]:
+            return SimpleNamespace(
+                returncode=0, stdout=unit_states.get(cmd[2], "LoadState=not-found\n"))
+        return SimpleNamespace(returncode=0, stdout="")
+
+    monkeypatch.setattr(aggregate_health.subprocess, "run", fake_run)
+
+    # First-ever run with fleet-refresh running and downstream jobs missing.
+    (jobs / "fleet-refresh.json").write_text(json.dumps({
+        "last_result": "running", "last_started_at": post_boot,
+    }), encoding="utf-8")
+    result, issues = aggregate_health.fleet_automation_check()
+    assert result["status"] == "pending"
+    assert result["phase"] == "refresh"
+    assert "running" in result["summary"]
+    assert issues == []
+
+    # Active fleet-stage running with mismatched candidate hash stays pending.
+    (jobs / "fleet-refresh.json").write_text(json.dumps({
+        "last_result": "success", "last_success_at": post_boot,
+        "last_finished_at": post_boot,
+    }), encoding="utf-8")
+    (jobs / "fleet-stage.json").write_text(json.dumps({
+        "last_result": "running", "last_started_at": post_boot,
+        "last_success_at": old_ok,
+    }), encoding="utf-8")
+    (jobs / "enrichment-promote-fleet.json").write_text(json.dumps({
+        "last_result": "success", "last_success_at": old_ok,
+        "last_finished_at": old_ok,
+    }), encoding="utf-8")
+    result, issues = aggregate_health.fleet_automation_check()
+    assert result["status"] == "pending"
+    assert result["phase"] == "stage"
+    assert issues == []
+
+    # Active enrichment-promote-fleet running stays pending.
+    (jobs / "fleet-stage.json").write_text(json.dumps({
+        "last_result": "success", "last_success_at": post_boot,
+        "last_finished_at": post_boot,
+    }), encoding="utf-8")
+    (jobs / "enrichment-promote-fleet.json").write_text(json.dumps({
+        "last_result": "running", "last_started_at": post_boot,
+        "last_success_at": old_ok,
+    }), encoding="utf-8")
+    result, issues = aggregate_health.fleet_automation_check()
+    assert result["status"] == "pending"
+    assert result["phase"] == "promotion"
+    assert issues == []
+
+    # Dead systemd unit while recorded as running must fail.
+    unit_states["bbb-enrichment-promote@fleet.service"] = (
+        "LoadState=loaded\nActiveState=inactive\n")
+    result, issues = aggregate_health.fleet_automation_check()
+    assert result["status"] == "failed"
+    assert issues == ["job:fleet-automation"]
+
+    # Pre-boot running job must still fail even if systemd reports activating.
+    unit_states["bbb-enrichment-promote@fleet.service"] = (
+        "LoadState=loaded\nActiveState=activating\n")
+    (jobs / "enrichment-promote-fleet.json").write_text(json.dumps({
+        "last_result": "running", "last_started_at": pre_boot,
+        "last_success_at": old_ok,
+    }), encoding="utf-8")
+    result, issues = aggregate_health.fleet_automation_check()
+    assert result["status"] == "failed"
+    assert issues == ["job:fleet-automation"]
+
+
+def test_in_progress_locality_automation_stays_pending_and_dead_running_job_fails(
+        tmp_path, monkeypatch):
+    state = tmp_path / "monitoring"
+    jobs = state / "jobs"
+    jobs.mkdir(parents=True)
+    marker = tmp_path / "locality-refresh-enabled"
+    marker.write_text("enabled=now\n", encoding="utf-8")
+    now = datetime.now(timezone.utc)
+    boot = now - timedelta(hours=2)
+    old_ok = (now - timedelta(days=2)).isoformat()
+    pre_boot = (boot - timedelta(minutes=5)).isoformat()
+    post_boot = (now - timedelta(minutes=2)).isoformat()
+
+    promotion = state / "enrichment-localities-promotion.json"
+    promotion.write_text(json.dumps({
+        "outcome": "accepted", "finished_at": old_ok,
+        "candidate": {"sha256": "a" * 64},
+    }), encoding="utf-8")
+    shadow = state / "locality-shadow.json"
+    shadow.write_text(json.dumps({
+        "candidate": {"sha256": "b" * 64, "summary": {"records": 4815}},
+        "coverage": {"missing": 0, "extra": 0},
+    }), encoding="utf-8")
+    timetable = state / "timetable-promotion.json"
+    timetable.write_text(json.dumps({
+        "last_accepted": {"accepted_at": (now - timedelta(minutes=3)).isoformat()},
+    }), encoding="utf-8")
+
+    monkeypatch.setattr(aggregate_health, "STATE", state)
+    monkeypatch.setattr(aggregate_health, "LOCALITY_REFRESH_MARKER", marker)
+    monkeypatch.setattr(aggregate_health, "LOCALITY_PROMOTION_STATE", promotion)
+    monkeypatch.setattr(aggregate_health, "LOCALITY_SHADOW_REPORT", shadow)
+    monkeypatch.setattr(aggregate_health, "TIMETABLE_PROMOTION_STATE", timetable)
+    monkeypatch.setattr(aggregate_health, "boot_started_at", lambda: boot)
+
+    unit_states = {
+        "bbb-locality-refresh.service": "LoadState=loaded\nActiveState=activating\n",
+        "bbb-locality-stage.service": "LoadState=loaded\nActiveState=activating\n",
+        "bbb-enrichment-promote@localities.service": (
+            "LoadState=loaded\nActiveState=activating\n"),
+    }
+
+    def fake_run(cmd, *args, **kwargs):
+        if cmd[:2] == ["systemctl", "show"]:
+            return SimpleNamespace(
+                returncode=0, stdout=unit_states.get(cmd[2], "LoadState=not-found\n"))
+        return SimpleNamespace(returncode=0, stdout="")
+
+    monkeypatch.setattr(aggregate_health.subprocess, "run", fake_run)
+
+    # First run with locality-refresh running and downstream jobs missing.
+    (jobs / "locality-refresh.json").write_text(json.dumps({
+        "last_result": "running", "last_started_at": post_boot,
+    }), encoding="utf-8")
+    result, issues = aggregate_health.locality_automation_check()
+    assert result["status"] == "pending"
+    assert result["phase"] == "refresh"
+    assert "running" in result["summary"]
+    assert issues == []
+
+    # Active locality-stage running stays pending despite newer timetable and hash diff.
+    (jobs / "locality-refresh.json").write_text(json.dumps({
+        "last_result": "success", "last_success_at": post_boot,
+        "last_finished_at": post_boot,
+    }), encoding="utf-8")
+    (jobs / "locality-stage.json").write_text(json.dumps({
+        "last_result": "running", "last_started_at": post_boot,
+        "last_success_at": old_ok,
+    }), encoding="utf-8")
+    (jobs / "enrichment-promote-localities.json").write_text(json.dumps({
+        "last_result": "success", "last_success_at": old_ok,
+        "last_finished_at": old_ok,
+    }), encoding="utf-8")
+    result, issues = aggregate_health.locality_automation_check()
+    assert result["status"] == "pending"
+    assert result["phase"] == "stage"
+    assert issues == []
+
+    # Active enrichment-promote-localities running stays pending.
+    (jobs / "locality-stage.json").write_text(json.dumps({
+        "last_result": "success", "last_success_at": post_boot,
+        "last_finished_at": post_boot,
+    }), encoding="utf-8")
+    (jobs / "enrichment-promote-localities.json").write_text(json.dumps({
+        "last_result": "running", "last_started_at": post_boot,
+        "last_success_at": old_ok,
+    }), encoding="utf-8")
+    result, issues = aggregate_health.locality_automation_check()
+    assert result["status"] == "pending"
+    assert result["phase"] == "promotion"
+    assert issues == []
+
+    # Dead systemd unit while recorded as running must fail.
+    unit_states["bbb-enrichment-promote@localities.service"] = (
+        "LoadState=loaded\nActiveState=failed\n")
+    result, issues = aggregate_health.locality_automation_check()
+    assert result["status"] == "failed"
+    assert issues == ["job:locality-automation"]
+
+    # Pre-boot running job must fail even without systemd loaded state.
+    unit_states["bbb-enrichment-promote@localities.service"] = "LoadState=not-found\n"
+    (jobs / "enrichment-promote-localities.json").write_text(json.dumps({
+        "last_result": "running", "last_started_at": pre_boot,
+        "last_success_at": old_ok,
+    }), encoding="utf-8")
+    result, issues = aggregate_health.locality_automation_check()
+    assert result["status"] == "failed"
+    assert issues == ["job:locality-automation"]
+
+
+def test_job_is_actively_running_fallback_age_and_missing_detail(
+        tmp_path, monkeypatch):
+    now = datetime.now(timezone.utc)
+    boot = now - timedelta(hours=3)
+    monkeypatch.setattr(aggregate_health, "boot_started_at", lambda: boot)
+    monkeypatch.setattr(aggregate_health, "utcnow", lambda: now)
+
+    # Without a loaded systemd unit, recent starts stay active and >1h starts fail.
+    monkeypatch.setattr(
+        aggregate_health.subprocess, "run",
+        lambda *a, **k: SimpleNamespace(
+            returncode=0, stdout="LoadState=not-found\nActiveState=inactive\n"))
+    assert aggregate_health._job_is_actively_running(
+        {"result": "running", "last_started_at": (now - timedelta(minutes=10)).isoformat()},
+        "bbb-fleet-refresh.service") is True
+    assert aggregate_health._job_is_actively_running(
+        {"result": "running", "last_started_at": (now - timedelta(hours=2)).isoformat()},
+        "bbb-fleet-refresh.service") is False
+    assert aggregate_health._job_is_actively_running(
+        {"result": "running"}, "bbb-fleet-refresh.service") is True
+
+    # OSError from systemctl uses the same recent-start fallback.
+    def raises(*a, **k):
+        raise FileNotFoundError("no systemctl")
+
+    monkeypatch.setattr(aggregate_health.subprocess, "run", raises)
+    assert aggregate_health._job_is_actively_running(
+        {"result": "running", "last_started_at": (now - timedelta(minutes=10)).isoformat()},
+        "bbb-fleet-refresh.service") is True
+    assert aggregate_health._job_is_actively_running(
+        {"result": "running", "last_started_at": (now - timedelta(hours=2)).isoformat()},
+        "bbb-fleet-refresh.service") is False
+
+
 def test_social_curation_health_reads_enabled_job_and_ledger(
         tmp_path, monkeypatch):
     state = tmp_path / "monitoring"

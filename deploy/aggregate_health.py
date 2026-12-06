@@ -782,12 +782,67 @@ def _fleet_job(name: str) -> dict[str, object]:
         return {
             "result": last_result,
             "last_ok_at": last_ok,
+            "last_started_at": value.get("last_started_at"),
             "last_finished_at": last_finished,
             "age_hours": round(age_h, 2) if age_h is not None else None,
             "failure_code": value.get("failure_code"),
         }
     except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
         return {"result": "missing", "error": type(exc).__name__}
+
+
+def _job_is_actively_running(job: dict[str, object], unit: str) -> bool:
+    if job.get("result") != "running":
+        return False
+    started_raw = job.get("last_started_at")
+    started_at: datetime | None = None
+    if started_raw:
+        try:
+            parsed = datetime.fromisoformat(
+                str(started_raw).replace("Z", "+00:00"))
+        except ValueError:
+            parsed = None
+        if parsed is not None and parsed.tzinfo is not None:
+            started_at = parsed
+            boot = boot_started_at()
+            if boot is not None and started_at < boot:
+                return False
+    try:
+        proc = subprocess.run(
+            ["systemctl", "show", unit, "-p", "LoadState", "-p", "ActiveState"],
+            capture_output=True, text=True, check=False, timeout=5)
+        props = dict(
+            line.split("=", 1)
+            for line in (getattr(proc, "stdout", "") or "").splitlines()
+            if "=" in line
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        props = {}
+    if props.get("LoadState") == "loaded":
+        return props.get("ActiveState") in {
+            "active", "activating", "reloading", "deactivating"}
+    if started_at is not None \
+            and (utcnow() - started_at.astimezone(timezone.utc)).total_seconds() > 3600:
+        return False
+    return True
+
+
+def _active_or_dead_phase(
+    jobs: dict[str, dict[str, object]],
+    steps: tuple[tuple[str, str, str], ...],
+) -> tuple[str | None, str | None]:
+    """Classify any ``running`` step as genuinely active or dead/restarted."""
+    dead_phase: str | None = None
+    for phase, job_name, unit in steps:
+        job = jobs.get(job_name) or {}
+        if job.get("result") != "running":
+            continue
+        if _job_is_actively_running(job, unit):
+            return "active", phase
+        dead_phase = dead_phase or phase
+    if dead_phase is not None:
+        return "dead", dead_phase
+    return None, None
 
 
 def fleet_automation_check() -> tuple[dict, list[str]]:
@@ -825,6 +880,20 @@ def fleet_automation_check() -> tuple[dict, list[str]]:
         for name in ("fleet-refresh", "fleet-stage", "enrichment-promote-fleet")
     }
     result["jobs"] = jobs
+    steps = (
+        ("refresh", "fleet-refresh", "bbb-fleet-refresh.service"),
+        ("stage", "fleet-stage", "bbb-fleet-stage.service"),
+        ("promotion", "enrichment-promote-fleet",
+         "bbb-enrichment-promote@fleet.service"),
+    )
+    running_state, running_phase = _active_or_dead_phase(jobs, steps)
+    if running_state == "dead":
+        result.update({
+            "status": "failed",
+            "phase": running_phase,
+            "failure_code": "refresh_or_promotion_failed",
+        })
+        return result, ["job:fleet-automation"]
     if any(job.get("result") == "missing" for job in jobs.values()):
         if any(job.get("result") == "failure" for job in jobs.values()):
             result.update({
@@ -832,6 +901,13 @@ def fleet_automation_check() -> tuple[dict, list[str]]:
                 "failure_code": "refresh_or_promotion_failed",
             })
             return result, ["job:fleet-automation"]
+        if running_state == "active":
+            result.update({
+                "status": "pending",
+                "phase": running_phase,
+                "summary": f"{running_phase} is currently running",
+            })
+            return result, []
         result["summary"] = "enabled; waiting for the first commissioned run"
         return result, []
 
@@ -870,12 +946,27 @@ def fleet_automation_check() -> tuple[dict, list[str]]:
             "operator_transitions": shadow.get("operator_transitions", []),
         }
     except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        if running_state == "active":
+            result.update({
+                "status": "pending",
+                "phase": running_phase,
+                "summary": f"{running_phase} is currently running",
+            })
+            return result, []
         result.update({
             "status": "failed",
             "failure_code": "missing_detail",
             "error": type(exc).__name__,
         })
         return result, ["job:fleet-automation"]
+
+    if running_state == "active":
+        result.update({
+            "status": "pending",
+            "phase": running_phase,
+            "summary": f"{running_phase} is currently running",
+        })
+        return result, []
 
     refresh = jobs["fleet-refresh"]
     stage = jobs["fleet-stage"]
@@ -958,6 +1049,20 @@ def locality_automation_check() -> tuple[dict, list[str]]:
         "trigger": "successful timetable promotion check",
         "jobs": jobs,
     }
+    steps = (
+        ("refresh", "locality-refresh", "bbb-locality-refresh.service"),
+        ("stage", "locality-stage", "bbb-locality-stage.service"),
+        ("promotion", "enrichment-promote-localities",
+         "bbb-enrichment-promote@localities.service"),
+    )
+    running_state, running_phase = _active_or_dead_phase(jobs, steps)
+    if running_state == "dead":
+        result.update({
+            "status": "failed",
+            "phase": running_phase,
+            "failure_code": "refresh_or_promotion_failed",
+        })
+        return result, ["job:locality-automation"]
     if any(job.get("result") == "missing" for job in jobs.values()):
         if any(job.get("result") == "failure" for job in jobs.values()):
             result.update({
@@ -965,6 +1070,13 @@ def locality_automation_check() -> tuple[dict, list[str]]:
                 "failure_code": "refresh_or_promotion_failed",
             })
             return result, ["job:locality-automation"]
+        if running_state == "active":
+            result.update({
+                "status": "pending",
+                "phase": running_phase,
+                "summary": f"{running_phase} is currently running",
+            })
+            return result, []
         result["summary"] = "waiting for the first commissioned run"
         return result, []
     try:
@@ -990,12 +1102,26 @@ def locality_automation_check() -> tuple[dict, list[str]]:
             "recovery_healthy": promotion.get("recovery_healthy"),
         }
     except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        if running_state == "active":
+            result.update({
+                "status": "pending",
+                "phase": running_phase,
+                "summary": f"{running_phase} is currently running",
+            })
+            return result, []
         result.update({
             "status": "failed",
             "failure_code": "missing_detail",
             "error": type(exc).__name__,
         })
         return result, ["job:locality-automation"]
+    if running_state == "active":
+        result.update({
+            "status": "pending",
+            "phase": running_phase,
+            "summary": f"{running_phase} is currently running",
+        })
+        return result, []
     refresh = jobs["locality-refresh"]
     stage = jobs["locality-stage"]
     promote = jobs["enrichment-promote-localities"]
