@@ -363,11 +363,12 @@ def test_vehicle_profile_route_uses_single_vehicle_lookup(
         mocked_dt.now.return_value = NOW + timedelta(seconds=30)
         live_resp = client.get(f"/vehicles/{SLUG}")
         assert live_resp.status_code == 200
-        assert b"Live now:" in live_resp.data
-        assert b"route 75 to Cribbs Causeway" in live_resp.data
-        assert b"2 min from schedule" in live_resp.data
+        live_text = " ".join(live_resp.get_data(as_text=True).split())
+        assert "Live now:" in live_text
+        assert "route 75 to Cribbs Causeway" in live_text
+        assert "2 min from schedule" in live_text
 
         mocked_dt.now.return_value = NOW + timedelta(seconds=600)
         stale_resp = client.get(f"/vehicles/{SLUG}")
         assert stale_resp.status_code == 200
-        assert b"Live now:" not in stale_resp.data
+        assert "Live now:" not in stale_resp.get_data(as_text=True)
