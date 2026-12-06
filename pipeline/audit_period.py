@@ -104,12 +104,62 @@ def _overall(cur, window, operator, valid, medians):
     }
 
 
+def _route_matches_withheld(route_label, op, raw_route, pooled, split):
+    """True when a daily_route_summary label belongs to (op, raw_route)."""
+    if not raw_route or not route_label:
+        return False
+    suffix = public_route(op, raw_route, True)[len(raw_route):] if pooled else ""
+    if suffix:
+        if not route_label.endswith(suffix):
+            return False
+        base = route_label[:-len(suffix)]
+    else:
+        base = route_label
+    if base == raw_route:
+        return True
+    areas = set(route_split.AREA_LABELS.values()) | set(
+        split.area_routes.get((op, raw_route), {}).values())
+    return any(base == f"{raw_route} {area}" for area in areas)
+
+
+def _match_withheld_reasons(route_label, withheld_items, pooled, split):
+    matched = [
+        reason
+        for op, raw_route, reasons in withheld_items
+        if _route_matches_withheld(route_label, op, raw_route, pooled, split)
+        for reason in reasons
+    ]
+    return list(dict.fromkeys(matched)) if matched else None
+
+
+def _withheld_route_labels(routes, withheld_items, pooled, split):
+    labels = set()
+    for op, raw_route, _ in withheld_items:
+        matched = [
+            route["route"] for route in routes
+            if _route_matches_withheld(route["route"], op, raw_route, pooled, split)
+        ]
+        if matched:
+            labels.update(matched)
+        elif (op, raw_route) in split.area_routes:
+            labels.update(
+                public_route(op, f"{raw_route} {area}", pooled)
+                for area in split.area_routes[(op, raw_route)].values()
+            )
+        else:
+            labels.add(public_route(op, raw_route, pooled))
+    return sorted(labels)
+
+
 def _routes(cur, window, operator, valid, medians):
     pooled = operator == NETWORK_LABEL
+    split = route_split.for_connection(cur.connection)
     withheld_by_day = {
-        day: {public_route(op, route or None, pooled): reasons
-              for (op, route), reasons in withheld_routes(cur.connection, day).items()
-              if pooled or op == operator}
+        day: [
+            (op, route, reasons)
+            for (op, route), reasons in withheld_routes(cur.connection, day).items()
+            if route and (pooled or op == operator)
+        ]
         for day in window}
     acc = defaultdict(lambda: defaultdict(float))
     ran_days = defaultdict(set)
@@ -126,7 +176,8 @@ def _routes(cur, window, operator, valid, medians):
             a[column] += int(r[column] or 0)
         if r["mean_delay_s"] is not None:
             a["mean_weighted"] += r["mean_delay_s"] * int(r["readings_in_gate"] or 0)
-        reasons = withheld_by_day[r["service_date"]].get(r["route"])
+        reasons = _match_withheld_reasons(
+            r["route"], withheld_by_day[r["service_date"]], pooled, split)
         if reasons:
             a["withheld_days"] += 1
             withheld_reasons[r["route"]] = reasons

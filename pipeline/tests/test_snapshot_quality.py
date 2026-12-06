@@ -98,3 +98,184 @@ def test_backfill_refuses_a_day_without_a_snapshot():
               'direction, first_departure, last_departure, first_stop_id)')
     with pytest.raises(RuntimeError):
         backfill_route_withholds(c, '20260929')
+
+
+def _setup_route_withhold_db():
+    import audit_rollup
+    from snapshot_quality import init_schema
+
+    conn = sqlite3.connect(':memory:')
+    conn.row_factory = sqlite3.Row
+    audit_rollup.init_summary_tables(conn)
+    init_schema(conn)
+    return conn
+
+
+def _insert_route_row(conn, day, operator, route, expected=10, observed=9):
+    pct = round(100.0 * observed / expected, 1) if expected else None
+    conn.execute(
+        """INSERT INTO daily_route_summary (service_date, operator, route,
+               readings_in_gate, on_time, early, late, on_time_pct, mean_delay_s,
+               median_delay_s, readings_total, excluded_distance, expected_trips,
+               observed_trips, coverage_pct)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (day, operator, route, 20, 16, 2, 2, 80.0, 30, 20, 20, 0, expected, observed, pct),
+    )
+
+
+def _insert_overall_row(conn, day, operator, expected=50, observed=45):
+    conn.execute(
+        """INSERT INTO daily_overall_summary (service_date, operator, readings_in_gate,
+               on_time, early, late, on_time_pct, mean_delay_s, median_delay_s,
+               readings_total, excluded_distance, median_gate_dist_m, expected_trips,
+               observed_trips, coverage_pct)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (day, operator, 100, 80, 10, 10, 80.0, 30, 20, 100, 0, None, expected, observed, 90.0),
+    )
+
+
+def _record_day_withhold(conn, day, *pairs):
+    conn.execute(
+        "INSERT OR REPLACE INTO expected_snapshot_route_scope VALUES (?,?,?)",
+        (day, 'snapshot_calls', '2026-10-23T00:00:00+00:00'),
+    )
+    for op, route in pairs:
+        conn.execute(
+            "INSERT OR REPLACE INTO expected_snapshot_route_withholds VALUES (?,?,?,?,?)",
+            (day, op, route, 'unresolved_identical_schedules', 2),
+        )
+
+
+def test_town_split_withholds_match_daily_and_period_without_colliding():
+    import audit_export
+    import audit_period
+
+    conn = _setup_route_withhold_db()
+    day = '20261023'
+    for op in ('FBRI', 'ALL'):
+        _insert_overall_row(conn, day, op)
+        _insert_route_row(conn, day, op, '4 Bath', expected=10, observed=9)
+        _insert_route_row(conn, day, op, '4 Bristol', expected=12, observed=11)
+        _insert_route_row(conn, day, op, '40', expected=20, observed=19)
+    _insert_route_row(conn, day, 'ALL', '4 Stagecoach', expected=8, observed=7)
+    _record_day_withhold(conn, day, ('FBRI', '4'))
+    conn.commit()
+
+    cur = conn.cursor()
+    for op in ('FBRI', 'ALL'):
+        exported = audit_export.build_operator(cur, day, op, coverage_valid=True)
+        by_route = {r['route']: r for r in exported['routes']}
+        for split_label in ('4 Bath', '4 Bristol'):
+            assert by_route[split_label]['coverage_withheld'] == ['unresolved_identical_schedules']
+            assert by_route[split_label]['coverage_pct'] is None
+            assert by_route[split_label]['expected_trips'] is None
+            assert by_route[split_label]['observed_trips'] is None
+        assert by_route['40']['coverage_withheld'] is None
+        assert by_route['40']['coverage_pct'] == 95.0
+        assert exported['coverage_withheld_routes'] == ['4 Bath', '4 Bristol']
+        if op == 'ALL':
+            assert by_route['4 Stagecoach']['coverage_withheld'] is None
+            assert by_route['4 Stagecoach']['coverage_pct'] == 87.5
+            assert by_route['4 Stagecoach']['expected_trips'] == 8
+            assert by_route['4 Stagecoach']['observed_trips'] == 7
+
+        period_routes, period_withheld = audit_period._routes(cur, [day], op, {day}, {})
+        period_by_route = {r['route']: r for r in period_routes}
+        for split_label in ('4 Bath', '4 Bristol'):
+            assert period_by_route[split_label]['coverage_withheld'] == ['unresolved_identical_schedules']
+            assert period_by_route[split_label]['coverage_pct'] is None
+            assert period_by_route[split_label]['expected_trips'] is None
+            assert period_by_route[split_label]['observed_trips'] is None
+        assert period_by_route['40']['coverage_withheld'] is None
+        assert period_by_route['40']['coverage_pct'] == 95.0
+        assert period_withheld == ['4 Bath', '4 Bristol']
+        if op == 'ALL':
+            assert period_by_route['4 Stagecoach']['coverage_withheld'] is None
+            assert period_by_route['4 Stagecoach']['coverage_pct'] == 87.5
+
+
+def test_town_split_withholds_respect_operator_tags_with_route_split_metadata(monkeypatch):
+    import audit_export
+    import route_split
+
+    conn = _setup_route_withhold_db()
+    day = '20261023'
+    conn.execute(
+        """CREATE TABLE expected_trips (
+               service_date TEXT NOT NULL, operator TEXT NOT NULL, route TEXT,
+               trip_id TEXT NOT NULL, direction INTEGER, first_departure TEXT,
+               route_id TEXT, first_stop_code TEXT)"""
+    )
+    conn.executemany(
+        "INSERT INTO expected_trips VALUES (?,?,?,?,?,?,?,?)",
+        [
+            (day, 'FBRI', '4', 'B1', 0, '08:00:00', 'R-BATH', 'bath1'),
+            (day, 'FBRI', '4', 'R1', 0, '08:00:00', 'R-BRIS', 'bris1'),
+        ],
+    )
+    geo = {
+        'bath1': {'area': 'Bath and North East Somerset', 'ward': 'Odd Down'},
+        'bris1': {'area': 'Bristol', 'ward': 'Central'},
+    }
+    monkeypatch.setattr(route_split, 'load_geo_index', lambda: geo)
+    route_split._cache.clear()
+    try:
+        _insert_overall_row(conn, day, 'ALL')
+        _insert_route_row(conn, day, 'ALL', '4 Bath', expected=10, observed=9)
+        _insert_route_row(conn, day, 'ALL', '4 Bristol', expected=12, observed=11)
+        _insert_route_row(conn, day, 'ALL', '4 Stagecoach', expected=8, observed=7)
+        _record_day_withhold(conn, day, ('FBRI', '4'))
+        conn.commit()
+
+        fbri_withheld = audit_export.build_operator(conn.cursor(), day, 'ALL', coverage_valid=True)
+        by_route = {r['route']: r for r in fbri_withheld['routes']}
+        assert by_route['4 Bath']['coverage_withheld'] == ['unresolved_identical_schedules']
+        assert by_route['4 Bristol']['coverage_withheld'] == ['unresolved_identical_schedules']
+        assert by_route['4 Stagecoach']['coverage_withheld'] is None
+        assert by_route['4 Stagecoach']['coverage_pct'] == 87.5
+        assert fbri_withheld['coverage_withheld_routes'] == ['4 Bath', '4 Bristol']
+
+        conn.execute("DELETE FROM expected_snapshot_route_withholds WHERE service_date = ?", (day,))
+        _record_day_withhold(conn, day, ('SSWL', '4'))
+        conn.commit()
+
+        exported = audit_export.build_operator(conn.cursor(), day, 'ALL', coverage_valid=True)
+        by_route = {r['route']: r for r in exported['routes']}
+        assert by_route['4 Stagecoach']['coverage_withheld'] == ['unresolved_identical_schedules']
+        assert by_route['4 Stagecoach']['coverage_pct'] is None
+        assert by_route['4 Bath']['coverage_withheld'] is None
+        assert by_route['4 Bath']['coverage_pct'] == 90.0
+        assert by_route['4 Bristol']['coverage_withheld'] is None
+        assert by_route['4 Bristol']['coverage_pct'] == 91.7
+        assert exported['coverage_withheld_routes'] == ['4 Stagecoach']
+    finally:
+        route_split._cache.clear()
+
+
+def test_period_withholds_majority_withheld_split_route_across_28_days():
+    import audit_period
+
+    conn = _setup_route_withhold_db()
+    days = [f'202610{d:02d}' for d in range(1, 29)]
+    for i, day in enumerate(days):
+        for op in ('FBRI', 'ALL'):
+            _insert_route_row(conn, day, op, '4 Bath', expected=10, observed=9)
+            _insert_route_row(conn, day, op, '40', expected=10, observed=9)
+        if i < 20:
+            _record_day_withhold(conn, day, ('FBRI', '4'))
+    conn.commit()
+
+    cur = conn.cursor()
+    valid = set(days)
+    for op in ('FBRI', 'ALL'):
+        routes, withheld = audit_period._routes(cur, days, op, valid, {})
+        by_route = {r['route']: r for r in routes}
+        assert by_route['4 Bath']['coverage_withheld'] == ['unresolved_identical_schedules']
+        assert by_route['4 Bath']['coverage_pct'] is None
+        assert by_route['4 Bath']['expected_trips'] is None
+        assert by_route['4 Bath']['observed_trips'] is None
+        assert withheld == ['4 Bath']
+        assert by_route['40']['coverage_withheld'] is None
+        assert by_route['40']['expected_trips'] == 280
+        assert by_route['40']['observed_trips'] == 252
+        assert by_route['40']['coverage_pct'] == 90.0
