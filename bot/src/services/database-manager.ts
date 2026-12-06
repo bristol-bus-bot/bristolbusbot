@@ -503,24 +503,45 @@ export class DatabaseManager {
             
             logger.info("Running daily cleanup of old app data records...");
             const thirtyDaysAgo = DateTime.now().minus({ days: 30 }).toISO() ?? '';
-            const tables = ['engagement_analytics'];
-            
+            const thirtyDaysAgoUtc = DateTime.now().minus({ days: 30 }).toUTC().toISO() ?? '';
+            const targets = [
+                {
+                    table: 'engagement_analytics',
+                    sql: 'DELETE FROM engagement_analytics WHERE timestamp < ?',
+                    cutoff: thirtyDaysAgo,
+                },
+                {
+                    table: 'rare_working_shadow_seen',
+                    sql: 'DELETE FROM rare_working_shadow_seen WHERE observed_at < ?',
+                    cutoff: thirtyDaysAgoUtc,
+                },
+                {
+                    table: 'rare_working_posted',
+                    sql: 'DELETE FROM rare_working_posted WHERE posted_at < ?',
+                    cutoff: thirtyDaysAgoUtc,
+                },
+            ];
+            const hasTable = this.appDataDb.prepare(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?");
+
             let totalCleaned = 0;
-            
-            for (const table of tables) {
-                const sql = `DELETE FROM ${table} WHERE timestamp < ?`;
+            let tablesProcessed = 0;
+
+            for (const target of targets) {
+                if (!hasTable.get(target.table)) continue;
+                tablesProcessed += 1;
                 try {
-                    const changes = this.appDataDb.prepare(sql).run(thirtyDaysAgo).changes;
-                    if (changes > 0) logger.info(`Cleaned up ${changes} old records from ${table}.`);
+                    const changes = this.appDataDb.prepare(target.sql).run(target.cutoff).changes;
+                    if (changes > 0) logger.info(`Cleaned up ${changes} old records from ${target.table}.`);
                     totalCleaned += changes;
                 } catch (err: any) {
-                    logger.error(`Failed to clean up old data from ${table}`, { err });
+                    logger.error(`Failed to clean up old data from ${target.table}`, { err });
                 }
             }
-            
+
             timer.complete({
                 totalRecordsCleaned: totalCleaned,
-                tablesProcessed: tables.length
+                tablesProcessed
             });
             
         } catch (error: any) {
