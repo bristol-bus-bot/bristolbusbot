@@ -96,6 +96,8 @@ def _write_audit(audit_conn, backlog: AuditBacklog, ops: list[tuple],
     """
     held = backlog.items
     try:
+        if not audit_conn.in_transaction:
+            audit_conn.execute("BEGIN IMMEDIATE")
         cur = audit_conn.cursor()
         for item in held + ops:
             _apply_audit_op(cur, audit_conn, item, target_tz)
@@ -104,11 +106,12 @@ def _write_audit(audit_conn, backlog: AuditBacklog, ops: list[tuple],
         audit_db.log_poll(audit_conn, poll_at_iso, ok, counters)
         audit_conn.commit()
     except sqlite3.OperationalError as exc:
+        # Close the transaction now; a stale read view or open lock would make
+        # later writes on this connection fail or hold the lock across polls.
+        if audit_conn.in_transaction:
+            audit_conn.rollback()
         if not _is_busy(exc):
             raise
-        # Close the implicit transaction now; a stale read view would make
-        # later writes on this connection fail at once without waiting.
-        audit_conn.rollback()
         # Matching evidence is a debugging sample: drop it rather than hold it.
         counters["evidence_dropped"] += len(evidence)
         counters["evidence_errors"] += len(evidence)
@@ -118,6 +121,10 @@ def _write_audit(audit_conn, backlog: AuditBacklog, ops: list[tuple],
             "audit.db busy (%s): holding %s writes for the next poll", exc,
             len(backlog.items))
         return False
+    except Exception:
+        if audit_conn.in_transaction:
+            audit_conn.rollback()
+        raise
     if held:
         logger.info("audit.db: wrote %s held writes", len(held))
     backlog.items = []

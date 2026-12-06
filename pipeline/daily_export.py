@@ -509,7 +509,13 @@ def expired_branches(branches: list[str], today: date) -> list[str]:
     expired = []
     for branch in branches:
         match = BRANCH_RE.match(branch)
-        if match and date.fromisoformat(match.group(2)) < cutoff:
+        if not match:
+            continue
+        try:
+            branch_date = date.fromisoformat(match.group(2))
+        except ValueError:
+            continue
+        if branch_date < cutoff:
             expired.append(branch)
     return sorted(expired)
 
@@ -609,6 +615,8 @@ def run(*, audit_db: Path, app_db: Path, training: Path, state_dir: Path, status
             retention["deleted"] = len(expired)
         except PartError as exc:
             retention.update(ok=False, reason=exc.code)
+        except Exception as exc:  # noqa: BLE001
+            retention.update(ok=False, reason="unexpected_error", error=type(exc).__name__)
     status = {"schema": 1, "finished_at": datetime.now(timezone.utc).isoformat(),
               "target_day": yesterday.isoformat(), "pushed": store is not None,
               "parts": parts, "retention": retention}
@@ -650,13 +658,20 @@ def main(argv: list[str] | None = None) -> int:
                  state_dir=args.state_dir, status_path=args.status, store=store,
                  monitoring_dir=args.monitoring_dir)
     failed = [name for name, part in status["parts"].items() if not part.get("ok")]
+    retention = status["retention"]
+    retention_ok = bool(retention.get("ok"))
     for name, part in status["parts"].items():
         print(f"{name}: {'ok' if part.get('ok') else 'FAILED ' + part.get('reason', '')} "
               f"days={part.get('days', part.get('label'))} rows={part.get('rows')} "
               f"bytes={part.get('bytes')}")
+    if not retention_ok:
+        print(f"retention: FAILED {retention.get('reason', '')}")
     print(f"finished in {time.monotonic() - started:.1f}s")
     if failed:
         write_reason("part_failed")
+        return 1
+    if not retention_ok:
+        write_reason("retention_failed")
         return 1
     return 0
 

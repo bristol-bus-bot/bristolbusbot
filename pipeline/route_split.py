@@ -16,6 +16,7 @@ label is applied as they are read.
 """
 import sqlite3
 from collections import Counter, defaultdict
+from datetime import datetime, timedelta
 
 from audit_geo import geo_for, load_geo_index
 
@@ -27,6 +28,9 @@ AREA_LABELS = {
 }
 # Recent days of readings used to see which areas a route serves.
 READING_DAYS = 14
+# Schedule window used to infer shared numbers and map trip IDs; exceeds
+# raw observation retention (95 days) so all retained evidence keeps labels.
+WINDOW_DAYS = 120
 # An area counts as served once it has this share of a route's stops.
 SERVED_SHARE = 0.05
 
@@ -90,15 +94,47 @@ def _components(profiles):
     return list(groups.values())
 
 
-def _reading_areas(conn, geo_index, numbers):
+def _has_column(conn, table, column):
+    return column in {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _schedule_cutoff(conn, window_days=WINDOW_DAYS):
+    if window_days is None or not _has_column(conn, "expected_trips", "service_date"):
+        return None
+    row = conn.execute(
+        "SELECT MAX(service_date) FROM expected_trips "
+        "WHERE service_date IS NOT NULL AND length(service_date) = 8"
+    ).fetchone()
+    if not row or not row[0]:
+        return None
+    try:
+        max_day = datetime.strptime(row[0], "%Y%m%d").date()
+    except ValueError:
+        return None
+    return (max_day - timedelta(days=window_days)).strftime("%Y%m%d")
+
+
+def _reading_areas(conn, geo_index, numbers, cutoff=None):
     """{(operator, route, route_id): Counter(area)} from recent readings."""
     out = defaultdict(Counter)
     if not numbers:
         return out
     try:
-        days = [row[0] for row in conn.execute(
-            "SELECT DISTINCT service_date FROM expected_trips "
-            "ORDER BY service_date DESC LIMIT ?", (READING_DAYS,))]
+        if cutoff is not None and _has_column(conn, "expected_trips", "service_date"):
+            days = [row[0] for row in conn.execute(
+                "SELECT DISTINCT service_date FROM expected_trips "
+                "WHERE service_date >= ? "
+                "ORDER BY service_date DESC LIMIT ?", (cutoff, READING_DAYS))]
+        else:
+            days = [row[0] for row in conn.execute(
+                "SELECT DISTINCT service_date FROM expected_trips "
+                "ORDER BY service_date DESC LIMIT ?", (READING_DAYS,))]
+        obs_cutoff = (
+            " AND o.service_date >= ?"
+            if cutoff is not None and _has_column(conn, "timepoint_observations", "service_date")
+            else ""
+        )
+        obs_params = (cutoff,) if obs_cutoff else ()
         for operator in sorted({op for op, _ in numbers}):
             routes = sorted(route for op, route in numbers if op == operator)
             route_ph = ",".join("?" for _ in routes)
@@ -109,9 +145,10 @@ def _reading_areas(conn, geo_index, numbers):
                               JOIN expected_trips e
                                 ON e.service_date = o.service_date AND e.trip_id = o.trip_id
                              WHERE o.service_date = ? AND o.operator = ?
+                               {obs_cutoff}
                                AND o.route IN ({route_ph}) AND e.route_id IS NOT NULL
                              GROUP BY o.route, e.route_id, o.stop_code""",
-                        (day, operator, *routes)):
+                        (day, operator, *obs_params, *routes)):
                     place = geo_for(geo_index, stop_code)
                     area = area_label(place["area"]) if place else None
                     if area:
@@ -121,14 +158,20 @@ def _reading_areas(conn, geo_index, numbers):
     return out
 
 
-def build(conn, geo_index=None):
+def build(conn, geo_index=None, *, window_days=WINDOW_DAYS):
     """Work out which numbers are shared, from the retained schedule."""
+    cutoff = _schedule_cutoff(conn, window_days=window_days)
+    where_cutoff = " AND service_date >= ?" if cutoff is not None else ""
+    cutoff_params = (cutoff,) if cutoff is not None else ()
     try:
         groups = conn.execute(
-            """SELECT operator, route, route_id, first_stop_code, COUNT(*)
-                 FROM expected_trips
-                WHERE route IS NOT NULL AND route != '' AND route_id IS NOT NULL
-                GROUP BY operator, route, route_id, first_stop_code""").fetchall()
+            f"""SELECT operator, route, route_id, first_stop_code, COUNT(*)
+                  FROM expected_trips
+                 WHERE route IS NOT NULL AND route != '' AND route_id IS NOT NULL
+                   {where_cutoff}
+                 GROUP BY operator, route, route_id, first_stop_code""",
+            cutoff_params,
+        ).fetchall()
     except sqlite3.OperationalError:
         return RouteSplit()
     if not groups:
@@ -148,7 +191,7 @@ def build(conn, geo_index=None):
     # Cheap first pass: only numbers whose routes start in separate places
     # need their readings checked.
     candidates = {key for key, by_route in starts.items() if len(_components(by_route)) > 1}
-    readings = _reading_areas(conn, geo_index, candidates)
+    readings = _reading_areas(conn, geo_index, candidates, cutoff=cutoff)
 
     shared, route_area, area_routes = set(), {}, defaultdict(dict)
     for operator, route in candidates:
@@ -175,8 +218,9 @@ def build(conn, geo_index=None):
         route_ph = ",".join("?" for _ in {route for _, route in shared})
         for operator, route, trip_id, route_id in conn.execute(
                 f"""SELECT DISTINCT operator, route, trip_id, route_id FROM expected_trips
-                     WHERE route IN ({route_ph}) AND route_id IS NOT NULL""",
-                sorted({route for _, route in shared})):
+                     WHERE route IN ({route_ph}) AND route_id IS NOT NULL
+                       {where_cutoff}""",
+                (*sorted({route for _, route in shared}), *cutoff_params)):
             area = route_area.get((operator, route, route_id))
             if area:
                 trip_areas[trip_id] = area
@@ -195,16 +239,17 @@ def column_or_null(conn, table, column):
 _cache = {}
 
 
-def for_connection(conn, geo_index=None):
+def for_connection(conn, geo_index=None, *, window_days=WINDOW_DAYS):
     """``build`` once per connection, again only if new trips were scheduled."""
     try:
         marker = conn.execute("SELECT MAX(rowid) FROM expected_trips").fetchone()[0]
     except sqlite3.OperationalError:
         marker = None
+    cache_key = (marker, window_days)
     cached = _cache.get(id(conn))
-    if cached and cached[0] is conn and cached[1] == marker:
+    if cached and cached[0] is conn and cached[1] == cache_key:
         return cached[2]
-    split = build(conn, geo_index)
+    split = build(conn, geo_index, window_days=window_days)
     _cache.clear()
-    _cache[id(conn)] = (conn, marker, split)
+    _cache[id(conn)] = (conn, cache_key, split)
     return split
