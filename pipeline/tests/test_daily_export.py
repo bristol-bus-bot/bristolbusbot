@@ -304,3 +304,44 @@ def test_task_registration_script_uses_the_catch_up_triggers():
     assert "AtLogOn" in script
     assert "StateChange" in script and "8" in script     # session unlock
     assert "RepetitionInterval" in script
+
+
+def test_expired_branches_skips_invalid_dates():
+    branches = [
+        "readings/2026-99-99",
+        "reports/2026-02-30T0000Z",
+        "readings/2026-08-01",
+        "readings/2026-10-01",
+        "not-ours",
+    ]
+    assert d.expired_branches(branches, date(2026, 12, 6)) == ["readings/2026-08-01"]
+
+
+def test_main_returns_nonzero_when_retention_fails(tmp_path, sources, monkeypatch):
+    class FailingRetentionStore(FakeStore):
+        def delete(self, branches):
+            raise d.PartError("push_failed", "delete failed")
+
+    audit, app, training = sources
+    status_path = tmp_path / "monitoring" / "daily-export.json"
+    reason_path = tmp_path / "daily-export.reason"
+    monkeypatch.setenv("BBB_DAILY_EXPORT_REMOTE", "dummy-remote")
+    monkeypatch.delenv("BBB_DAILY_EXPORT_KEY", raising=False)
+    monkeypatch.setenv("BBB_JOB_REASON_FILE", str(reason_path))
+    monkeypatch.setattr(d, "GitStore", lambda _remote, _key: FailingRetentionStore())
+
+    exit_code = d.main([
+        "--audit-db", str(audit),
+        "--app-db", str(app),
+        "--training", str(training),
+        "--state-dir", str(tmp_path / "state"),
+        "--status", str(status_path),
+        "--monitoring-dir", str(tmp_path / "monitoring"),
+    ])
+
+    assert exit_code == 1
+    saved = json.loads(status_path.read_text(encoding="utf-8"))
+    assert all(part["ok"] for part in saved["parts"].values())
+    assert saved["retention"]["ok"] is False
+    assert saved["retention"]["reason"] == "push_failed"
+    assert reason_path.read_text(encoding="utf-8").strip() == "retention_failed"
