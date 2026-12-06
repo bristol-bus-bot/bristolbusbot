@@ -235,6 +235,33 @@ def test_remote_command_timeout_is_fatal_even_when_return_codes_are_ignored(
         remote.run("systemctl is-active example", check=False)
 
 
+def test_remote_succeeds_checks_exit_code_and_still_stops_on_timeout(monkeypatch):
+    calls = []
+    outcomes = [
+        subprocess.CompletedProcess(["ssh"], 0, stdout="diagnostic line\n", stderr=""),
+        subprocess.CompletedProcess(["ssh"], 3, stdout="", stderr=""),
+    ]
+
+    def bounded(command, **kwargs):
+        calls.append((command, kwargs))
+        if outcomes:
+            return outcomes.pop(0)
+        raise push.BoundedProcessTimeout(
+            command, kwargs["timeout"], "partial output", "")
+
+    monkeypatch.setattr(push, "run_bounded_process", bounded)
+    remote = push.Remote(TEST_SETTINGS, command_timeout=0.1)
+
+    assert remote.succeeds("systemctl is-active --quiet example") is True
+    assert remote.succeeds("systemctl is-active --quiet example") is False
+    with pytest.raises(RuntimeError, match="deployment will not continue"):
+        remote.succeeds("systemctl is-active --quiet example")
+
+    assert len(calls) == 3
+    assert calls[0][0][-1] == "systemctl is-active --quiet example"
+    assert calls[0][1]["timeout"] == 0.1
+
+
 def test_remote_upload_timeout_stops_before_a_release_switch(monkeypatch, tmp_path):
     source = tmp_path / "release.tar.gz"
     source.write_bytes(b"release")
@@ -303,17 +330,34 @@ def test_built_release_is_complete_and_contains_no_state(component, tmp_path):
 
 
 class FakeRemote:
-    def __init__(self):
+    def __init__(self, *, exit_code=0, output="", responder=None):
         self.commands = []
+        self.timeouts = {}
         self.settings = TEST_SETTINGS
+        self._exit_code = exit_code
+        self._output = output
+        self._responder = responder
+
+    def _execute(self, command, timeout=None):
+        self.commands.append(command)
+        self.timeouts[command] = timeout
+        if self._responder is not None:
+            return self._responder(command)
+        if command.startswith("test -L"):
+            return 0, "/srv/darkplace/bbb-site\n"
+        return self._exit_code, self._output
 
     def run(self, command, check=True, timeout=None):
-        self.commands.append(command)
-        self.timeouts = getattr(self, "timeouts", {})
-        self.timeouts[command] = timeout
-        if command.startswith("test -L"):
-            return "/srv/darkplace/bbb-site\n"
-        return ""
+        returncode, output = self._execute(command, timeout=timeout)
+        if check and returncode:
+            raise RuntimeError(
+                f"remote command failed ({returncode}): {command}\n{output}"
+            )
+        return output
+
+    def succeeds(self, command, timeout=None):
+        returncode, _output = self._execute(command, timeout=timeout)
+        return returncode == 0
 
     def upload(self, source, destination, progress=False):
         self.commands.append(f"UPLOAD {destination}")
@@ -339,6 +383,34 @@ def test_pipeline_setup_and_health_validate_the_durable_fleet_file():
     assert "import reportlab" in remote.commands[0]
 
 
+@pytest.mark.parametrize("component", push.CHOICES)
+def test_healthy_returns_false_when_silent_command_exits_nonzero(component):
+    remote = FakeRemote(exit_code=3, output="")
+
+    assert push.healthy(remote, component) is False
+    assert len(remote.commands) == 1
+
+
+@pytest.mark.parametrize("component", push.CHOICES)
+def test_healthy_returns_true_when_command_succeeds_with_diagnostic_output(component):
+    remote = FakeRemote(exit_code=0, output="diagnostic note\n")
+
+    assert push.healthy(remote, component) is True
+    assert len(remote.commands) == 1
+
+
+def test_healthy_uses_real_remote_exit_code_not_output_text(monkeypatch):
+    outcomes = iter([
+        subprocess.CompletedProcess(["ssh"], 3, stdout="", stderr=""),
+        subprocess.CompletedProcess(["ssh"], 0, stdout="diagnostic note\n", stderr=""),
+    ])
+    monkeypatch.setattr(push, "run_bounded_process", lambda *_args, **_kwargs: next(outcomes))
+    remote = push.Remote(TEST_SETTINGS)
+
+    assert push.healthy(remote, "collector") is False
+    assert push.healthy(remote, "pipeline") is True
+
+
 def test_failed_health_switches_back_to_previous_release(monkeypatch, tmp_path):
     archive = tmp_path / "site.tar.gz"
     archive.write_bytes(b"archive")
@@ -356,6 +428,36 @@ def test_failed_health_switches_back_to_previous_release(monkeypatch, tmp_path):
     assert len(switches) == 2
     assert "/releases/site/release-1" in switches[0]
     assert "/srv/darkplace/bbb-site" in switches[1]
+
+
+def test_silent_nonzero_health_exit_triggers_rollback_in_deploy_release(monkeypatch, tmp_path):
+    archive = tmp_path / "site.tar.gz"
+    archive.write_bytes(b"archive")
+    built = push.BuiltRelease("site", "release-1", archive, push.sha256_file(archive))
+    outcomes = iter([3] * 12 + [0])
+
+    def responder(command):
+        if command.startswith("test -L"):
+            return 0, "/srv/darkplace/bbb-site\n"
+        if "bbb-site.service" in command:
+            return next(outcomes), ""
+        return 0, ""
+
+    remote = FakeRemote(responder=responder)
+    monkeypatch.setattr(push.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(push, "ensure_no_scheduled_heavy_job", lambda _remote: None)
+    monkeypatch.setattr(push, "notify", lambda *_: None)
+    monkeypatch.setattr(push, "report_collector_polls", lambda *_a, **_k: True)
+
+    with pytest.raises(RuntimeError, match="health gate"):
+        push.deploy_release(remote, built)
+
+    switches = [command for command in remote.commands if "mv -Tf" in command]
+    assert len(switches) == 2
+    assert "/releases/site/release-1" in switches[0]
+    assert "/srv/darkplace/bbb-site" in switches[1]
+    assert len([c for c in remote.commands if "bbb-site.service" in c]) == 13
+    assert next(outcomes, "exhausted") == "exhausted"
 
 
 def test_all_deploy_folds_routine_success_into_daily_update(monkeypatch, tmp_path):
@@ -885,3 +987,15 @@ def test_reuse_is_only_for_python_components_and_only_with_a_previous_release():
     assert "cp -a" in push.setup_command("pipeline", release, "/srv/old")
     assert "cp -a" not in push.setup_command("pipeline", release)
     assert push.lock_unchanged(FakeRemote(), "", release) is False
+
+
+def test_collector_health_skips_slow_audit_db_quick_check():
+    remote = FakeRemote()
+
+    assert push.healthy(remote, "collector") is True
+    assert len(remote.commands) == 1
+    command = remote.commands[0]
+    assert "systemctl is-active --quiet bbb-collector.service" in command
+    assert "bbb-verify-collector-state" in command
+    assert "--max-poll-age 180" in command
+    assert "--skip-audit-check" in command

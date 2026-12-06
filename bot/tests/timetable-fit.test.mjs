@@ -81,3 +81,24 @@ test('subject history accepts the new kind', () => {
   fs.writeFileSync(file, JSON.stringify({ version: 1, publishedCount: 1, history: [{ kind: 'timetable', key: 'x', postHash: 'b'.repeat(64) }] }));
   assert.equal(new SubjectHistory(file).history[0].kind, 'timetable');
 });
+
+test('a tight stretch only matches a bus travelling in the same direction', () => {
+  const outboundOnly = { ...tight, direction: 0, from: 'Bath Bus Stn', to: 'Dorchester St', from_stop: 'bthbus', to_stop: 'bthdtgp' };
+  const fit = new TimetableFit(segments([outboundOnly]), true);
+  assert.equal(fit.factFor({ ...event, direction: 'inbound', lastStopCode: 'bthdtgp' }), null);
+  assert.equal(fit.factFor({ ...event, direction: 'outbound', lastStopCode: 'bthdtgp' }).from, 'Bath Bus Stn');
+});
+
+test('shared end stops distinguish outbound and inbound stretches and reject missing or unknown direction', () => {
+  const bathToBristol = { ...tight, direction: 0, from: 'Bath', to: 'Shared Stop', to_stop: 'shared1' };
+  const bristolToBath = { ...tight, direction: 1, from: 'Bristol', to: 'Shared Stop', to_stop: 'shared1' };
+  const fit = new TimetableFit(segments([bathToBristol, bristolToBath]), true);
+
+  assert.equal(fit.factFor({ ...event, direction: 'outbound', lastStopCode: 'shared1' }).from, 'Bath');
+  assert.equal(fit.factFor({ ...event, direction: 'OUT', lastStopCode: 'shared1' }).from, 'Bath');
+  assert.equal(fit.factFor({ ...event, direction: 'inbound', lastStopCode: 'shared1' }).from, 'Bristol');
+  assert.equal(fit.factFor({ ...event, direction: 'Inb', lastStopCode: 'shared1' }).from, 'Bristol');
+  assert.equal(fit.factFor({ ...event, direction: 'unknown', lastStopCode: 'shared1' }), null);
+  assert.equal(fit.factFor({ ...event, direction: '', lastStopCode: 'shared1' }), null);
+  assert.equal(fit.factFor({ ...event, direction: undefined, lastStopCode: 'shared1' }), null);
+});

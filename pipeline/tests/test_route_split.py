@@ -172,3 +172,63 @@ def test_the_confidence_check_files_evidence_under_the_split_labels(monkeypatch)
     keys = {row[0] for row in conn.execute(
         "SELECT scope_key FROM daily_sample_support WHERE operator = 'FBRI' AND scope = 'route'")}
     assert keys == {"4 Bath", "4 Bristol"}
+
+
+def test_schedule_window_excludes_stale_history_and_retains_recent_window():
+    conn = database()
+    # Ancient history (>120 days before 20261120): shared route 4 and an
+    # obsolete split on route 9 that no longer exists in 20261120.
+    schedule(conn, "20250101", "old-trip-bath", "4", "R-BATH", "bath1")
+    schedule(conn, "20250101", "old-trip-bris", "4", "R-BRIS", "bris1")
+    schedule(conn, "20250101", "old-9-bath", "9", "R-9-BATH", "bath1")
+    schedule(conn, "20250101", "old-9-bris", "9", "R-9-BRIS", "bris1")
+    # Retained raw-history edge (95 days before 20261120 <= 120-day window).
+    schedule(conn, "20260817", "retained-trip-bath", "4", "R-BATH", "bath1")
+    # Current schedule.
+    schedule(conn, "20261120", "new-trip-bath", "4", "R-BATH", "bath1")
+    schedule(conn, "20261120", "new-trip-bris", "4", "R-BRIS", "bris1")
+    schedule(conn, "20261120", "new-9-bris", "9", "R-9-BRIS", "bris1")
+
+    split = route_split.build(conn, GEO)
+
+    assert split.shared == {("FBRI", "4")}
+    assert ("FBRI", "9") not in split.shared
+    assert "old-trip-bath" not in split.trip_areas
+    assert "old-trip-bris" not in split.trip_areas
+    assert split.trip_areas["retained-trip-bath"] == "Bath"
+    assert split.trip_areas["new-trip-bath"] == "Bath"
+    assert split.trip_areas["new-trip-bris"] == "Bristol"
+    assert split.route("FBRI", "9", "new-9-bris") == "9"
+
+
+def test_non_date_service_dates_and_missing_service_date_column_fall_back_gracefully():
+    conn = database()
+    schedule(conn, "synthetic", "SYN-BATH", "4", "R-BATH", "bath1")
+    schedule(conn, "synthetic", "SYN-BRIS", "4", "R-BRIS", "bris1")
+    split = route_split.build(conn, GEO)
+    assert split.route("FBRI", "4", "SYN-BATH") == "4 Bath"
+
+    legacy = sqlite3.connect(":memory:")
+    legacy.execute(
+        "CREATE TABLE expected_trips (operator TEXT, route TEXT, trip_id TEXT, route_id TEXT, first_stop_code TEXT)"
+    )
+    legacy.execute("INSERT INTO expected_trips VALUES ('FBRI', '4', 'L-BATH', 'R-BATH', 'bath1')")
+    legacy.execute("INSERT INTO expected_trips VALUES ('FBRI', '4', 'L-BRIS', 'R-BRIS', 'bris1')")
+    legacy_split = route_split.build(legacy, GEO)
+    assert legacy_split.route("FBRI", "4", "L-BATH") == "4 Bath"
+
+
+def test_for_connection_cache_respects_window_days():
+    conn = database()
+    schedule(conn, "20261001", "oct-trip-bath", "4", "R-BATH", "bath1")
+    schedule(conn, "20261001", "oct-trip-bris", "4", "R-BRIS", "bris1")
+    schedule(conn, "20261120", "nov-trip-bath", "4", "R-BATH", "bath1")
+    schedule(conn, "20261120", "nov-trip-bris", "4", "R-BRIS", "bris1")
+    route_split._cache.clear()
+
+    default_split = route_split.for_connection(conn, GEO)
+    short_split = route_split.for_connection(conn, GEO, window_days=10)
+
+    assert "oct-trip-bath" in default_split.trip_areas
+    assert "oct-trip-bath" not in short_split.trip_areas
+    assert "nov-trip-bath" in short_split.trip_areas
