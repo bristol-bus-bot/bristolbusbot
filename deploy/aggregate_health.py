@@ -2037,12 +2037,17 @@ def plain_issue_area(issue: str) -> str:
         "endpoint:bot": "the bot",
         "publish:audit-data": "the public performance report",
         "feed:stale": "fresh live bus information",
+        "feed:siri-vm": "fresh live bus information",
         "disk:low": "Pi storage space",
+        "disk:root": "Pi storage space",
+        "disk:backup-unmounted": "the backup drive mount",
+        "metrics:resource-samples": "Pi resource monitoring",
         "bot:writer-failing": "the AI post writer (recent posts are all plain fallbacks)",
         "timetable:provisional-holiday-due": "holiday timetables still incomplete within eight weeks",
         "timetable:operator-missing": "an operator missing from the live timetable",
         "credential:timetable-token-renewal-due": "the GitHub timetable token (renew within 30 days)",
         "credential:timetable-token-expiry": "the GitHub timetable token (expiring within a week, or missing)",
+        "credential:social-curation": "the Instagram-card Slack credential",
         "timetable:allowance-still-needed": "a temporary timetable allowance that is still needed",
     }
     if issue in exact:
