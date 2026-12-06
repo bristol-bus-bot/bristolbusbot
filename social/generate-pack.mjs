@@ -264,7 +264,7 @@ function dailySeries(data) {
     const date = new Date(start);
     date.setUTCDate(start.getUTCDate() + index);
     return {
-      value: Number(raw),
+      value: raw === null || raw === undefined ? null : Number(raw),
       day: new Intl.DateTimeFormat('en-GB', {
         weekday: 'short', timeZone: 'UTC',
       }).format(date),
@@ -277,7 +277,8 @@ function dailySeries(data) {
 
 export function weeklyDaysSvg(data, css = '') {
   const days = dailySeries(data);
-  const values = days.map(day => day.value);
+  const values = days.filter(day => day.value !== null).map(day => day.value);
+  if (!values.length) throw new Error('busWeek requires at least one measured daily percentage');
   const minimum = Math.min(...values);
   const maximum = Math.max(...values);
   const axisMinimum = Math.max(0, Math.floor(minimum) - 1);
@@ -285,12 +286,18 @@ export function weeklyDaysSvg(data, css = '') {
   const axisRange = Math.max(1, axisMaximum - axisMinimum);
   const average = Number(data.onTimePct);
   const scope = String(data.operatorName || 'Bristol buses');
-  const highestIndex = values.indexOf(maximum);
-  const lowestIndex = values.indexOf(minimum);
+  const highestIndex = days.findIndex(day => day.value === maximum);
+  const lowestIndex = days.findIndex(day => day.value === minimum);
   const yFor = value => 725 - ((value - axisMinimum) / axisRange) * 255;
   const averageY = yFor(average);
   const plot = days.map((day, index) => {
     const x = 132 + index * 136;
+    if (day.value === null) {
+      return `<line x1="${x}" y1="725" x2="${x}" y2="495" stroke="rgba(255,255,255,.18)" stroke-width="3" stroke-dasharray="6 8"/>
+        <text x="${x}" y="792" text-anchor="middle" class="mono" font-size="27" font-weight="800" fill="${COLORS.boardMuted}">—</text>
+        <text x="${x}" y="834" text-anchor="middle" font-size="21" font-weight="650" fill="${COLORS.boardMuted}">${xml(day.day)}</text>
+        <text x="${x}" y="860" text-anchor="middle" class="mono" font-size="17" font-weight="650" fill="${COLORS.boardMuted}">no bus</text>`;
+    }
     const y = yFor(day.value);
     const highlighted = index === highestIndex || index === lowestIndex;
     const colour = index === lowestIndex ? COLORS.lateRed : COLORS.liveGreen;
@@ -503,11 +510,22 @@ export function validatePack(pack, card = 'all') {
   }
   const week = pack?.busWeek;
   if (!week || !Number.isFinite(week.onTimePct)) errors.push('busWeek requires onTimePct');
-  if (!week || Number(week.serviceDays) !== 7) errors.push('busWeek requires exactly 7 service days');
+  const daily = Array.isArray(week?.daily) ? week.daily : null;
+  const dailyValid = Boolean(daily)
+    && daily.length === 7
+    && daily.every(value => value === null || (typeof value === 'number' && Number.isFinite(value)));
+  const nonNullDays = dailyValid ? daily.filter(value => value !== null).length : 0;
+  if (!dailyValid || nonNullDays < 6) {
+    errors.push('busWeek requires seven daily entries with at most one null day');
+  }
+  if (!week || (dailyValid && nonNullDays >= 6
+      ? Number(week.serviceDays) !== nonNullDays
+      : ![6, 7].includes(Number(week.serviceDays)))) {
+    errors.push('busWeek requires serviceDays to match the 6 or 7 measured daily entries');
+  }
   if (!week || Number(week.readings) < 1000) errors.push('busWeek requires at least 1,000 timing-point readings');
   if (!['supported','indicative'].includes(week?.qualification?.status)) errors.push('busWeek requires available journey sample qualification');
   if (!week || !Number.isFinite(Number(week.onTimeReadings))) errors.push('busWeek requires onTimeReadings');
-  if (!week || !Array.isArray(week.daily) || week.daily.length !== 7) errors.push('busWeek requires seven daily percentages');
   if (!week?.operatorCode || !week?.operatorName) errors.push('busWeek requires operator identity');
   if (!Array.isArray(week?.operatorComparison)
       || week.operatorComparison.length < 2
@@ -587,7 +605,7 @@ export function manifest(pack, files, card = 'all') {
         },
         {
           role: 'daily-detail', file: files.weeklyDays,
-          altText: `${week.operatorName} daily on-time percentages from ${formatDate(week.startDate)} to ${formatDate(week.endDate)}: ${dailySeries(week).map(day => `${day.day} ${day.value.toFixed(1)} percent`).join(', ')}.`,
+          altText: `${week.operatorName} daily on-time percentages from ${formatDate(week.startDate)} to ${formatDate(week.endDate)}: ${dailySeries(week).map(day => (day.value === null ? `${day.day} no service` : `${day.day} ${day.value.toFixed(1)} percent`)).join(', ')}.`,
         },
         {
           role: 'distribution', file: files.weeklyDistribution,
