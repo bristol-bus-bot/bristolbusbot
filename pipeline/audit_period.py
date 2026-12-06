@@ -299,19 +299,32 @@ def _fleet(cur, window, operator):
     for r in rows:
         m = models.setdefault(r["model"], {
             "model": r["model"], "electric": bool(r["electric"]), "fuel": r["fuel"],
-            "vehicles": 0, "readings_in_gate": 0, "on_time": 0, "routes": set(), "_ran": set()})
+            "vehicles": 0, "readings_in_gate": 0, "on_time": 0, "routes": defaultdict(int), "_ran": set()})
         if int(r["readings_in_gate"] or 0) > 0:
             m["_ran"].add(r["service_date"])
         m["vehicles"] = max(m["vehicles"], int(r["vehicles"] or 0))
         m["readings_in_gate"] += int(r["readings_in_gate"] or 0)
         m["on_time"] += int(r["on_time"] or 0)
         try:
-            m["routes"].update(json.loads(r["routes_json"]) if r["routes_json"] else [])
+            parsed_routes = json.loads(r["routes_json"]) if r["routes_json"] else []
         except (ValueError, TypeError):
-            pass
+            parsed_routes = []
+        if isinstance(parsed_routes, list):
+            for item in parsed_routes:
+                if (isinstance(item, (list, tuple)) and len(item) >= 2
+                        and isinstance(item[0], str)
+                        and isinstance(item[1], (int, float))
+                        and not isinstance(item[1], bool)):
+                    m["routes"][item[0]] += int(item[1])
+                elif isinstance(item, str):
+                    m["routes"][item] += 1
     fleet = []
     for m in models.values():
-        fleet.append({**m, "routes": sorted(m["routes"], key=str), "_ran": sorted(m["_ran"]),
+        top_routes = [
+            list(pair)
+            for pair in sorted(m["routes"].items(), key=lambda kv: (-kv[1], str(kv[0])))[:8]
+        ]
+        fleet.append({**m, "routes": top_routes, "_ran": sorted(m["_ran"]),
                       "on_time_pct": _pct(m["on_time"], m["readings_in_gate"]),
                       "median_delay_s": None})
     fleet.sort(key=lambda m: -m["readings_in_gate"])
