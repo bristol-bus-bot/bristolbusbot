@@ -270,3 +270,67 @@ def test_added_detail_stays_within_measured_pi_storage_budget(tmp_path):
 
     assert daily_growth <= 1_000_000
     assert daily_growth * 95 <= 100 * 1024 * 1024
+
+
+def test_main_returns_explicit_exit_codes(monkeypatch, tmp_path, capsys):
+    timetable_path = tmp_path / "timetable.db"
+    audit_path = tmp_path / "audit.db"
+    use_databases(monkeypatch, timetable_path, audit_path)
+    monkeypatch.setattr(sys, "argv", ["audit_snapshot.py", "20260814"])
+
+    assert audit_snapshot.main() == 1
+    assert "ERROR: timetable.db not found" in capsys.readouterr().out
+
+    connection = timetable(timetable_path)
+    connection.executescript("""
+        INSERT INTO calendar VALUES (
+            'WEEKDAY', 1, 1, 1, 1, 1, 0, 0, '20260726', '20261231');
+        INSERT INTO trips VALUES (
+            'TRIP', 'R-STABLE', 'WEEKDAY', 0, 'BLOCK', 'VJC');
+        INSERT INTO stop_times VALUES ('TRIP', '08:00:00', 'STOP-A', 0);
+    """)
+    connection.commit()
+    connection.close()
+
+    monkeypatch.setattr(sys, "argv", ["audit_snapshot.py", "not-a-date"])
+    assert audit_snapshot.main() == 1
+    assert "ERROR: date must be YYYYMMDD" in capsys.readouterr().out
+
+    monkeypatch.setattr(sys, "argv", ["audit_snapshot.py", "20260814"])
+    assert audit_snapshot.main() == 0
+
+
+def test_cli_entrypoint_exits_nonzero_on_errors(tmp_path):
+    import os
+    import subprocess
+
+    missing_timetable = tmp_path / "missing.db"
+    audit_path = tmp_path / "audit.db"
+    env = {
+        **os.environ,
+        "BBB_TIMETABLE_DB": str(missing_timetable),
+        "BBB_AUDIT_DB": str(audit_path),
+    }
+    missing_result = subprocess.run(
+        [sys.executable, str(PIPELINE / "audit_snapshot.py"), "20260814"],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert missing_result.returncode == 1
+    assert "ERROR: timetable.db not found" in missing_result.stdout
+
+    existing_timetable = tmp_path / "timetable.db"
+    timetable(existing_timetable).close()
+    env["BBB_TIMETABLE_DB"] = str(existing_timetable)
+    bad_date_result = subprocess.run(
+        [sys.executable, str(PIPELINE / "audit_snapshot.py"), "bad-date"],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert bad_date_result.returncode == 1
+    assert "ERROR: date must be YYYYMMDD" in bad_date_result.stdout
+
+    ok_result = subprocess.run(
+        [sys.executable, str(PIPELINE / "audit_snapshot.py"), "20260814"],
+        env=env, capture_output=True, text=True, check=False,
+    )
+    assert ok_result.returncode == 0
+    assert "wrote 0 expected trips" in ok_result.stdout
