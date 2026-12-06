@@ -632,6 +632,46 @@ def test_general_health_alerts_translate_internal_issue_keys():
     assert "job:" not in recovery
 
 
+def test_every_emitted_issue_key_maps_to_a_specific_plain_area():
+    emitted_keys = (
+        *(f"service:{unit}" for unit in aggregate_health.SERVICES),
+        *(f"job:{name}" for name in aggregate_health.JOB_MAX_AGE_HOURS),
+        "job:timetable-automation",
+        "job:editorial-refresh",
+        "job:editorial-fetch",
+        "job:editorial-promote",
+        "job:fleet-automation",
+        "job:locality-automation",
+        "job:blurb-generation",
+        "job:social-curation",
+        "credential:timetable-token-renewal-due",
+        "credential:timetable-token-expiry",
+        "credential:social-curation",
+        "timetable:provisional-holiday-due",
+        "timetable:operator-missing",
+        "timetable:allowance-still-needed",
+        "bot:writer-failing",
+        "feed:siri-vm",
+        "publish:audit-data",
+        "endpoint:site",
+        "endpoint:bot",
+        "disk:root",
+        "disk:backup-unmounted",
+        "metrics:resource-samples",
+    )
+    for key in emitted_keys:
+        area = aggregate_health.plain_issue_area(key)
+        assert area != "an automatic safety check", key
+        assert ":" not in area, key
+
+    assert aggregate_health.plain_issue_area("feed:siri-vm") == "fresh live bus information"
+    assert aggregate_health.plain_issue_area("disk:root") == "Pi storage space"
+    assert aggregate_health.plain_issue_area("disk:backup-unmounted") == "the backup drive mount"
+    assert aggregate_health.plain_issue_area("metrics:resource-samples") == "Pi resource monitoring"
+    assert aggregate_health.plain_issue_area("credential:social-curation") == (
+        "the Instagram-card Slack credential")
+
+
 def test_timetable_recovery_notifies_plainly_only_once(tmp_path, monkeypatch):
     state = tmp_path / "monitoring"
     state.mkdir()
