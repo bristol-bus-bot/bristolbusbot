@@ -590,11 +590,11 @@ class Remote:
                 raise
             log.exception("could not close the private SSH session cleanly")
 
-    def run(self, command: str, *, check: bool = True,
-            timeout: float | None = None) -> str:
+    def _run_ssh(self, command: str,
+                 *, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
         limit = self.command_timeout if timeout is None else timeout
         try:
-            result = run_bounded_process(
+            return run_bounded_process(
                 ["ssh", *self._client_options, self.target, command],
                 timeout=limit,
             )
@@ -606,12 +606,19 @@ class Remote:
                 f"tree was stopped and the deployment will not continue: "
                 f"{command}\n{output}"
             ) from exc
+
+    def run(self, command: str, *, check: bool = True,
+            timeout: float | None = None) -> str:
+        result = self._run_ssh(command, timeout=timeout)
         if check and result.returncode:
             raise RuntimeError(
                 f"remote command failed ({result.returncode}): {command}\n"
                 f"{result.stdout}{result.stderr}"
             )
         return result.stdout + result.stderr
+
+    def succeeds(self, command: str, *, timeout: float | None = None) -> bool:
+        return self._run_ssh(command, timeout=timeout).returncode == 0
 
     def upload(self, source: Path, destination: PurePosixPath,
                *, progress: bool = False) -> None:
@@ -937,7 +944,7 @@ def healthy(remote: Remote, component: str) -> bool:
             "grep -q 'JPEG image data.*1080x1350'"
         ),
     }
-    return remote.run(commands[component], check=False).strip() == ""
+    return remote.succeeds(commands[component])
 
 
 def wait_healthy(remote: Remote, component: str, attempts: int = 12) -> bool:

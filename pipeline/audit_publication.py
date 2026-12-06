@@ -123,7 +123,7 @@ def day_consistency_reasons(
     # Some databases hold only the pooled row, with no per-operator rows to
     # check an independent total against.
     if not concrete:
-        return []
+        return reasons
     for field in ADDITIVE_OVERALL_FIELDS:
         index = columns.index(field)
         pooled_value = int(network[index] or 0)
