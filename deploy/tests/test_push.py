@@ -885,3 +885,15 @@ def test_reuse_is_only_for_python_components_and_only_with_a_previous_release():
     assert "cp -a" in push.setup_command("pipeline", release, "/srv/old")
     assert "cp -a" not in push.setup_command("pipeline", release)
     assert push.lock_unchanged(FakeRemote(), "", release) is False
+
+
+def test_collector_health_skips_slow_audit_db_quick_check():
+    remote = FakeRemote()
+
+    assert push.healthy(remote, "collector") is True
+    assert len(remote.commands) == 1
+    command = remote.commands[0]
+    assert "systemctl is-active --quiet bbb-collector.service" in command
+    assert "bbb-verify-collector-state" in command
+    assert "--max-poll-age 180" in command
+    assert "--skip-audit-check" in command
