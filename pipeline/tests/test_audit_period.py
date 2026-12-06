@@ -236,3 +236,43 @@ def test_a_day_whose_bands_do_not_add_up_is_not_published():
     assert band_reasons.isdisjoint(day_consistency_reasons(conn, day, ["FBRI"]))
     conn.execute("UPDATE daily_delay_histogram SET n = n + 1 WHERE bucket = 'late_6_10'")
     assert "delay_bands_do_not_add_up_to_readings" in day_consistency_reasons(conn, day, ["FBRI"])
+
+
+def test_period_fleet_aggregates_route_pairs_handles_strings_and_caps_at_eight():
+    import json
+
+    conn = database()
+    rows = [
+        (DAYS[0], "FBRI", "StreetDeck", 0, "diesel", 5, 14, 10, 71.4, 20, 15,
+         json.dumps([["75", 10], ["1", 4]])),
+        (DAYS[1], "FBRI", "StreetDeck", 0, "diesel", 6, 13, 10, 76.9, 10, 10,
+         json.dumps([["75", 5], ["2", 8]])),
+        (DAYS[0], "FBRI", "LegacyStrings", 0, "diesel", 2, 3, 3, 100.0, 0, 0,
+         json.dumps(["75", "1", "75"])),
+        (DAYS[0], "FBRI", "ManyRoutes", 1, "electric", 4, 55, 50, 90.9, 0, 0,
+         json.dumps([[f"R{i}", i + 1] for i in range(10)])),
+        (DAYS[0], "FBRI", "BrokenJson", 0, "diesel", 1, 2, 2, 100.0, 0, 0,
+         "{not-json"),
+    ]
+    conn.executemany(
+        "INSERT INTO daily_fleet_summary VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        rows,
+    )
+    for day in DAYS[:2]:
+        conn.execute(
+            "INSERT INTO daily_overall_summary (service_date, operator, readings_in_gate, on_time) "
+            "VALUES (?,?,?,?)",
+            (day, "FBRI", 20, 15),
+        )
+        write_day(conn, day, None)
+
+    fleet = {item["model"]: item for item in audit_period._fleet(conn.cursor(), DAYS[:2], "FBRI")}
+    assert fleet["StreetDeck"]["routes"] == [["75", 15], ["2", 8], ["1", 4]]
+    assert fleet["LegacyStrings"]["routes"] == [["75", 2], ["1", 1]]
+    assert fleet["ManyRoutes"]["routes"] == [[f"R{i}", i + 1] for i in range(9, 1, -1)]
+    assert len(fleet["ManyRoutes"]["routes"]) == 8
+    assert fleet["BrokenJson"]["routes"] == []
+
+    period = audit_period.build_period(conn.cursor(), DAYS[:2], lambda cur, day: True)
+    period_fleet = {item["model"]: item for item in period["by_operator"]["FBRI"]["fleet"]}
+    assert period_fleet["StreetDeck"]["routes"] == [["75", 15], ["2", 8], ["1", 4]]
