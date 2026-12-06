@@ -135,3 +135,66 @@ test('quote autofit never truncates and refuses illegible text', () => {
   assert.throws(() => quoteLayout('word '.repeat(500)), /minimum legible/);
   assert.doesNotMatch(botSaidSvg({ ...pack.botSaid, postText: long }), /…/);
 });
+
+test('Christmas week with no bus service on 25 Dec validates, renders, and formats alt text', () => {
+  const christmasPack = {
+    ...pack,
+    busWeek: {
+      ...pack.busWeek,
+      startDate: '2026-12-20',
+      endDate: '2026-12-26',
+      serviceDays: 6,
+      qualification: { ...pack.busWeek.qualification, service_days: 6 },
+      daily: [61, 62, 63, 64, 65, null, 67],
+    },
+  };
+  validatePack(christmasPack);
+  const headline = busWeekSvg(christmasPack.busWeek);
+  assert.match(headline, /6 days measured/);
+  const dailySvg = weeklyDaysSvg(christmasPack.busWeek);
+  assert.match(dailySvg, /Best day: Saturday\./);
+  assert.match(dailySvg, /Worst: Sunday\./);
+  assert.match(dailySvg, /over 6 service days/);
+  assert.match(dailySvg, /no bus/);
+  assert.doesNotMatch(dailySvg, />0\.0</);
+
+  const christmasFirst = {
+    ...christmasPack.busWeek,
+    startDate: '2026-12-25',
+    endDate: '2026-12-31',
+    daily: [null, 62, 63, 64, 65, 66, 67],
+  };
+  const firstDailySvg = weeklyDaysSvg(christmasFirst);
+  assert.match(firstDailySvg, /Best day: Thursday\./);
+  assert.match(firstDailySvg, /Worst: Saturday\./);
+
+  const output = manifest(christmasPack, {
+    botSaid: 'one.jpg', weeklyHeadline: 'two.jpg',
+    weeklyTarget: 'three.jpg', weeklyDays: 'four.jpg',
+    weeklyDistribution: 'five.jpg', weeklyPowertrain: 'six.jpg',
+    weeklyOperators: 'seven.jpg',
+  });
+  const dailySlide = output.drafts[1].slides.find(slide => slide.role === 'daily-detail');
+  assert.match(dailySlide.altText, /Fri no service/);
+  assert.match(dailySlide.altText, /Sat 67\.0 percent/);
+  assert.match(output.drafts[1].caption, /over 6 days/);
+  assert.deepEqual(output.drafts[1].sources.dailyOnTimePct, [61, 62, 63, 64, 65, null, 67]);
+
+  assert.throws(() => validatePack({
+    ...christmasPack,
+    busWeek: { ...christmasPack.busWeek, serviceDays: 7 },
+  }), /serviceDays/);
+  assert.throws(() => validatePack({
+    ...pack,
+    busWeek: { ...pack.busWeek, serviceDays: 6 },
+  }), /serviceDays/);
+  assert.throws(() => validatePack({
+    ...christmasPack,
+    busWeek: { ...christmasPack.busWeek, serviceDays: 5, daily: [61, 62, null, 64, 65, null, 67] },
+  }), /daily/);
+  assert.throws(() => validatePack({
+    ...christmasPack,
+    busWeek: { ...christmasPack.busWeek, daily: [61, 62, 63, 64, 65, 'bad', 67] },
+  }), /daily/);
+});
+
