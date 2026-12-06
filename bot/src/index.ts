@@ -310,6 +310,7 @@ class BristolBusBot {
                 event => this.eventReader?.isObservationPublishable(event) ?? false);
             this.socialMediaManager.setStoryProvider(
                 () => this.eventReader?.getCurrentStories() ?? []);
+            this.socialMediaManager.setPeriodicPostingPaused(false);
             logger.info('Ingest: collector events', { liveDbPath, operators });
             if ((process.env.RARE_WORKING_SHADOW || '').toLowerCase() === 'true') {
                 const snapshotPath = process.env.AUDIT_INTEGRATION_PATH
@@ -334,6 +335,7 @@ class BristolBusBot {
         this.eventReader = null;
         this.rareWorkingShadowReader?.stop();
         this.rareWorkingShadowReader = null;
+        this.socialMediaManager.setPeriodicPostingPaused(true);
     }
 
     /**
