@@ -96,3 +96,32 @@ def test_legacy_pooled_only_day_is_not_invented_as_a_contradiction():
 
     assert audit_publication.day_consistency_reasons(
         connection, "20260820") == []
+
+
+def test_pooled_only_day_still_reports_band_sum_contradictions():
+    connection = database()
+    connection.execute(
+        "CREATE TABLE daily_delay_histogram "
+        "(service_date TEXT, operator TEXT, route TEXT, bucket TEXT, n INTEGER)")
+    add_row(connection, "20260820", "ALL", (80, 100, 60, 10, 10, 20))
+    connection.execute(
+        "INSERT INTO daily_delay_histogram VALUES ('20260820', 'ALL', NULL, 'on_time', 60)")
+    connection.execute(
+        "INSERT INTO daily_delay_histogram VALUES ('20260820', 'ALL', NULL, 'late_6_10', 20)")
+
+    assert audit_publication.day_consistency_reasons(
+        connection, "20260820") == []
+
+    connection.execute(
+        "UPDATE daily_delay_histogram SET n = 21 "
+        "WHERE service_date = '20260820' AND operator = 'ALL' AND bucket = 'late_6_10'")
+    assert audit_publication.day_consistency_reasons(
+        connection, "20260820") == ["delay_bands_do_not_add_up_to_readings"]
+
+    connection.execute(
+        "UPDATE daily_delay_histogram SET n = 59 "
+        "WHERE service_date = '20260820' AND operator = 'ALL' AND bucket = 'on_time'")
+    assert audit_publication.day_consistency_reasons(
+        connection, "20260820") == ["on_time_band_does_not_equal_on_time"]
+    assert audit_publication.publication_exclusions(
+        connection, ["20260820"]) == {"20260820": ["on_time_band_does_not_equal_on_time"]}
