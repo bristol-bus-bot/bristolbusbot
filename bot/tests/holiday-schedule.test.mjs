@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -71,4 +71,22 @@ test('the greetings no longer promise when normal service resumes', () => {
   for (const day of ['Christmas Day', 'Boxing Day']) {
     assert.doesNotMatch(holidayMessage(day), /resumes|27th|tomorrow/i);
   }
+});
+
+test('the Boxing Day greeting does not claim there is no bus service', () => {
+  const message = holidayMessage('Boxing Day');
+  assert.match(message, /^Happy Boxing Day!/);
+  assert.doesNotMatch(message, /no bus service/i);
+});
+
+test('an unwritable statePath still prevents repeat posts in the same process', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'bbb-holiday-unwritable-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const unwritable = join(dir, 'holiday-posts.json');
+  mkdirSync(unwritable);
+  const { schedule, log } = harness({ statePath: unwritable });
+  await schedule.tick(uk('2026-12-25T08:00'));
+  await schedule.tick(uk('2026-12-25T08:01'));
+  await schedule.tick(uk('2026-12-25T08:02'));
+  assert.deepEqual(log, ['stop', 'post:Merry Christmas']);
 });
