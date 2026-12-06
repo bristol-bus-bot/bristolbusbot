@@ -16,8 +16,10 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable
+from zoneinfo import ZoneInfo
 
 
+LONDON = ZoneInfo("Europe/London")
 EXTREME_LATE_S = 60 * 60
 EXTREME_EARLY_S = -10 * 60
 IMPOSSIBLE_SPEED_KPH = 130.0
@@ -338,6 +340,18 @@ def generate_report(audit_db: Path, timetable_db: Path, *,
     midpoint = start + (end - start) / 2
     comparison_start = midpoint - timedelta(days=7)
     comparison_end = end - timedelta(days=7)
+    obs_start_date = (
+        start.astimezone(LONDON).date() - timedelta(days=2)
+    ).strftime("%Y%m%d")
+    obs_end_date = (
+        end.astimezone(LONDON).date() + timedelta(days=1)
+    ).strftime("%Y%m%d")
+    poll_day_start = (
+        comparison_start - timedelta(days=1)
+    ).astimezone(timezone.utc).date().isoformat()
+    poll_day_end = (
+        end + timedelta(days=2)
+    ).astimezone(timezone.utc).date().isoformat()
     with open_read_only(audit_db) as audit, open_read_only(timetable_db) as timetable:
         require_columns(audit, "timepoint_observations", {
             "service_date", "operator", "route", "trip_id", "stop_sequence",
@@ -351,18 +365,22 @@ def generate_report(audit_db: Path, timetable_db: Path, *,
                       stop_code, scheduled_local, observed_delay_s,
                       gps_distance_m, recorded_at, vehicle_ref, is_origin
                  FROM timepoint_observations
-                WHERE datetime(recorded_at) >= datetime(?)
+                WHERE service_date BETWEEN ? AND ?
+                  AND datetime(recorded_at) >= datetime(?)
                   AND datetime(recorded_at) <= datetime(?)
                 ORDER BY recorded_at, operator, vehicle_ref""",
-            (start.isoformat(), end.isoformat()))]
+            (obs_start_date, obs_end_date, start.isoformat(), end.isoformat()))]
         comparison_polls = [dict(row) for row in audit.execute(
             """SELECT poll_at, ok, vehicles_total, candidates, matched,
                       obs_written, dropped_insane, stale
                  FROM poll_log
-                WHERE datetime(poll_at) >= datetime(?)
+                WHERE poll_at >= ?
+                  AND poll_at < ?
+                  AND datetime(poll_at) >= datetime(?)
                   AND datetime(poll_at) <= datetime(?)
                 ORDER BY poll_at""",
-            (comparison_start.isoformat(), end.isoformat()))]
+            (poll_day_start, poll_day_end,
+             comparison_start.isoformat(), end.isoformat()))]
         coordinates = load_stop_coordinates(timetable)
 
     polls = [row for row in comparison_polls

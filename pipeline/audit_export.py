@@ -15,11 +15,14 @@ audit.db. Run from the bristol-live-buses folder:
 import os
 import json
 import sqlite3
+import tempfile
 from datetime import datetime, timezone
 
 from audit_operators import SHOW_OPERATORS, NETWORK_LABEL, operator_name, public_route
+from audit_period import _match_withheld_reasons, _withheld_route_labels
 from audit_publication import (final_stop_early_on_time, publication_exclusions,
                                very_late_readings)
+import route_split
 from snapshot_quality import denominator_reasons, withheld_routes
 from sample_quality import qualify_row
 from audit_scope import operator_composition, frequency_adherence
@@ -113,15 +116,18 @@ def build_operator(cur, service_date, operator, *, coverage_valid=True):
     # Routes withheld on their own (identical twin schedules): their coverage
     # is blank and their trips are outside this operator's coverage totals.
     pooled = operator == NETWORK_LABEL
-    withheld_labels = {
-        public_route(op, route or None, pooled): reasons
+    split = route_split.for_connection(cur.connection)
+    withheld_items = [
+        (op, route, reasons)
         for (op, route), reasons in withheld_routes(cur.connection, service_date).items()
-        if pooled or op == operator
-    }
+        if route and (pooled or op == operator)
+    ]
     for route in routes:
-        route["coverage_withheld"] = withheld_labels.get(route["route"]) or None
+        route["coverage_withheld"] = _match_withheld_reasons(
+            route["route"], withheld_items, pooled, split)
         if route["coverage_withheld"]:
             withhold_coverage(route)
+    withheld_labels = _withheld_route_labels(routes, withheld_items, pooled, split)
 
     try:
         freq = {
@@ -198,7 +204,7 @@ def build_operator(cur, service_date, operator, *, coverage_valid=True):
         qualify_row(cur.connection,[service_date],operator,item,'fleet',item['model'],
                     coverage_verified=coverage_valid)
     return {"overall": overall, "routes": routes, "geography": geography, "fleet": fleet,
-            "coverage_withheld_routes": sorted(withheld_labels),
+            "coverage_withheld_routes": withheld_labels,
             "frequency_adherence": frequency_adherence(routes)}
 
 
@@ -354,6 +360,33 @@ def build_journeys(cur, window, operator):
 SEGMENTS_DIR = "segments"
 
 
+def _write_json_atomic(path, payload):
+    target_path = os.fspath(path)
+    target_dir = os.path.dirname(target_path) or "."
+    os.makedirs(target_dir, exist_ok=True)
+    base = os.path.basename(target_path)
+    tmp_name = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=target_dir,
+            prefix=f".{base}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp:
+            tmp_name = tmp.name
+            json.dump(payload, tmp, separators=(",", ":"))
+        os.replace(tmp_name, target_path)
+    except BaseException:
+        if tmp_name is not None:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+        raise
+
+
 def write_segments(conn, dates, operators):
     """Write segments/<operator>.json (reviewed timetable-fit stretches)."""
     import audit_segments
@@ -369,8 +402,7 @@ def write_segments(conn, dates, operators):
         name = f"{SEGMENTS_DIR}/{operator}.json"
         payload = {"operator": operator, "window": {"from": window[0], "to": window[-1]},
                    "min_journeys": audit_segments.MIN_JOURNEYS, **built[operator]}
-        with open(os.path.join(OUT_DIR, name), "w", encoding="utf-8") as out:
-            json.dump(payload, out, separators=(",", ":"))
+        _write_json_atomic(os.path.join(OUT_DIR, name), payload)
         files[operator] = name
     return {"files": files} if files else None
 
@@ -425,8 +457,7 @@ def write_hourly(cur, dates, operators):
         if bands:
             payload["bands"] = bands
         name = f"{HOURLY_DIR}/{operator}.json"
-        with open(os.path.join(OUT_DIR, name), "w", encoding="utf-8") as out:
-            json.dump(payload, out, separators=(",", ":"))
+        _write_json_atomic(os.path.join(OUT_DIR, name), payload)
         files[operator] = name
     if not files:
         return None
@@ -519,8 +550,7 @@ def main():
     segments = write_segments(conn, dates, [o["code"] for o in operators])
     if segments:
         payload["segments"] = segments
-    with open(OUT_FILE, "w", encoding="utf-8") as out:
-        json.dump(payload, out, separators=(',', ':'))
+    _write_json_atomic(OUT_FILE, payload)
     summary = build_summary(cur, payload, dates)
     # Whether each route's trips start later as the day goes on (optional extra).
     import start_lateness
@@ -540,8 +570,7 @@ def main():
             print(f"  route descriptions: {added} route rows described.")
         finally:
             timetable.close()
-    with open(os.path.join(OUT_DIR, SUMMARY_NAME), "w", encoding="utf-8") as out:
-        json.dump(summary, out, separators=(',', ':'))
+    _write_json_atomic(os.path.join(OUT_DIR, SUMMARY_NAME), summary)
     exclusion_text = (
         f", excluded: {len(exclusions)}" if exclusions else "")
     print(
