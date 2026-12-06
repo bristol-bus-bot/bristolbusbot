@@ -88,7 +88,8 @@ def _reversed_endpoints(cur, trip_id: str, origin_ref: str | None,
 def match_exact(cur, operator_noc: str, journey_ref: str,
                 origin_local: datetime | None = None,
                 line_name: str = "", origin_ref: str | None = None,
-                destination_ref: str | None = None) -> Match | None:
+                destination_ref: str | None = None,
+                vehicle_pos: tuple[float, float] | None = None) -> Match | None:
     """Tier 0: trips.vehicle_journey_code. Only meaningful for operators whose
     SIRI DatedVehicleJourneyRef is a real journey code (not the HHMM start).
     An HHMM-shaped ref ('1115') is refused outright: it would collide with
@@ -96,11 +97,10 @@ def match_exact(cur, operator_noc: str, journey_ref: str,
     ref = (journey_ref or "").strip()
     if not ref or not operator_noc or (len(ref) == 4 and ref.isdigit()):
         return None
-    service_days = [origin_local] if origin_local else [None]
+    service_days = [(origin_local, False)] if origin_local else [(None, False)]
     if origin_local and origin_local.hour < 6:
-        service_days.insert(0, origin_local - timedelta(days=1))
-    row = None
-    for service_day in service_days:
+        service_days.append((origin_local - timedelta(days=1), True))
+    for service_day, post_midnight_only in service_days:
         active_sql = ""
         line_sql = "AND r.route_short_name = ?" if line_name else ""
         params: list[object] = [ref, operator_noc]
@@ -138,20 +138,27 @@ def match_exact(cur, operator_noc: str, journey_ref: str,
                 WHERE t.vehicle_journey_code = ? AND a.agency_noc = ?
                 {line_sql}
                 {active_sql}
-                LIMIT 1""",
+                ORDER BY t.trip_id""",
             params,
         )
-        row = cur.fetchone()
-        if row:
-            break
-    if not row:
-        return None
-    if _reversed_endpoints(cur, row[0], origin_ref, destination_ref):
-        return None
-    schedule = _schedule_for(cur, row[0])
-    if not schedule:
-        return None
-    return Match(trip_id=row[0], route_short_name=row[1], schedule=schedule, tier="exact")
+        for trip_id, route_short_name in cur.fetchall():
+            schedule = _schedule_for(cur, trip_id)
+            if not schedule:
+                continue
+            first_secs = _gtfs_secs(schedule[0][1])
+            if post_midnight_only:
+                if first_secs is None or first_secs < 86400:
+                    continue
+            elif origin_local and origin_local.hour < 6:
+                if first_secs is not None and first_secs >= 86400:
+                    continue
+            if vehicle_pos is not None and not _route_near(schedule, *vehicle_pos):
+                continue
+            if _reversed_endpoints(cur, trip_id, origin_ref, destination_ref):
+                continue
+            return Match(trip_id=trip_id, route_short_name=route_short_name,
+                         schedule=schedule, tier="exact")
+    return None
 
 
 def _gtfs_secs(t: str) -> int | None:
@@ -301,7 +308,8 @@ def match_vehicle(cur, operator_noc: str, line_name: str, direction_ref: str | N
     if enable_exact:
         m = match_exact(
             cur, operator_noc, journey_ref, origin_local, line_name,
-            origin_ref=origin_ref, destination_ref=destination_ref)
+            origin_ref=origin_ref, destination_ref=destination_ref,
+            vehicle_pos=vehicle_pos)
         if m:
             return m
     return match_fuzzy(cur, operator_noc, line_name, direction_ref, origin_local,

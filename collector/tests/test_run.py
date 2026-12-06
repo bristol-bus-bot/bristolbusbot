@@ -393,3 +393,59 @@ def test_match_and_direction_flip_within_one_run_leave_one_receipt():
     assert json.loads(receipt[0]) == [
         "direction_changed_within_run", "match_changed_within_run"]
     assert receipt[1] == "T_IN"
+
+
+@pytest.mark.parametrize("bad_xml", [
+    b"<Siri><Broken",
+    b"<html>bad gateway",
+    b"<html><body>502 Bad Gateway</body></html>",
+    b"\xff\xfe",
+    "",
+])
+def test_vm_cycle_malformed_xml_fails_gracefully_and_preserves_backlog(bad_xml):
+    from collector.run import AuditBacklog
+    tt, live_conn, audit_conn, boundary, cfg = setup()
+    vm_cycle(lambda: VM_FEED, tt, live_conn, audit_conn, boundary, cfg,
+             LDN, now_utc=NOW)
+    backlog = AuditBacklog()
+    held_obs = (
+        "20260610", "FBRI", "75", "T_HELD", "1115", 1, "0100A",
+        "2026-06-10T11:15:00+01:00", 60, 1, 10,
+        "2026-06-10T10:26:00+00:00", "FBRI-36205", 1, "fuzzy", 0,
+    )
+    backlog.extend([("obs", held_obs)])
+
+    result = vm_cycle(
+        lambda: bad_xml, tt, live_conn, audit_conn, boundary, cfg, LDN,
+        now_utc=NOW.replace(minute=28), backlog=backlog)
+
+    assert result["ok"] is False
+    assert result["audit_written"] is True
+    assert backlog.items == []
+    assert audit_conn.execute(
+        "SELECT COUNT(*) FROM timepoint_observations").fetchone()[0] == 2
+    assert live_conn.execute("SELECT COUNT(*) FROM vehicles").fetchone()[0] == 1
+    st = live_conn.execute(
+        "SELECT consecutive_failures FROM poller_status WHERE name='siri_vm'").fetchone()
+    assert st[0] == 1
+
+
+@pytest.mark.parametrize("bad_xml", [
+    b"<Siri><Broken",
+    b"<html>bad gateway",
+    b"<html><body>502 Bad Gateway</body></html>",
+    b"\xff\xfe",
+    "",
+])
+def test_sx_cycle_malformed_xml_fails_gracefully_without_closing_situations(bad_xml):
+    _, live_conn, _, boundary, _ = setup()
+    sx_cycle(lambda: SX_FEED, live_conn, boundary, {"FBRI"})
+
+    result = sx_cycle(lambda: bad_xml, live_conn, boundary, {"FBRI"})
+
+    assert result == {"ok": False}
+    assert live_conn.execute(
+        "SELECT closed_at FROM situations").fetchone()[0] is None
+    st = live_conn.execute(
+        "SELECT consecutive_failures FROM poller_status WHERE name='siri_sx'").fetchone()
+    assert st[0] == 1

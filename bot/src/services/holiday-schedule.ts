@@ -22,7 +22,7 @@ export function noServiceDay(now: DateTime): HolidayDay | null {
 export function holidayMessage(day: HolidayDay): string {
     return day === 'Christmas Day'
         ? 'Merry Christmas from Bristol! 🎄 No bus service today - even the buses are taking a well-earned break.'
-        : 'Happy Boxing Day! 🎁 No bus service today - the buses are still recovering from Christmas.';
+        : 'Happy Boxing Day! 🎁 Only a limited holiday bus service runs today - most buses are still taking a break.';
 }
 
 export interface HolidayHooks {
@@ -40,6 +40,7 @@ export interface HolidayHooks {
 export class HolidaySchedule {
     private monitoring: boolean | null = null;
     private posting = false;
+    private readonly postedDates = new Set<string>();
 
     constructor(private readonly statePath: string, private readonly hooks: HolidayHooks) {}
 
@@ -74,7 +75,7 @@ export class HolidaySchedule {
     }
 
     private postedOn(date: string): boolean {
-        return Boolean(this.readState()[date]);
+        return this.postedDates.has(date) || Boolean(this.readState()[date]);
     }
 
     private readState(): Record<string, string> {
@@ -88,6 +89,7 @@ export class HolidaySchedule {
     }
 
     private recordPosted(date: string, day: HolidayDay): void {
+        this.postedDates.add(date);
         // Keep the last few years only; the file stays tiny.
         const state = Object.fromEntries(
             Object.entries({ ...this.readState(), [date]: day }).sort().slice(-10));
