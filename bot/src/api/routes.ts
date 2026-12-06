@@ -251,7 +251,7 @@ export class APIRoutes {
                     try {
                         // Each line is either structured JSON or raw text;
                         // wrap raw lines so the dashboard renders both.
-                        const logs = stdout.trim().split('\\n').map(line => {
+                        const logs = stdout.trim().split(/\r?\n/).map(line => {
                             if (!line.trim()) return null;
                             try { 
                                 return JSON.parse(line); 
