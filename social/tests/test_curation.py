@@ -511,20 +511,20 @@ def test_credential_accepts_only_the_protected_systemd_copy(
     credential_directory = systemd_root / "bbb-social-curation.service"
     credential_directory.mkdir(parents=True)
     credential = credential_directory / "slack-token"
-    credential.write_text("xoxb-test-token-123456789\n", encoding="utf-8")
+    credential.write_text("xoxb-test-token-123456789\n", encoding="utf-8")  # scan-secrets: allow (dummy)
     credential.chmod(0o444)
     monkeypatch.setattr(curation, "SYSTEMD_CREDENTIALS_ROOT", systemd_root)
 
     assert curation._credential(
         credential, credential_directory=credential_directory
-    ) == "xoxb-test-token-123456789"
+    ) == "xoxb-test-token-123456789"  # scan-secrets: allow (dummy)
     with pytest.raises(curation.CurationError, match="group or other"):
         curation._credential(credential)
 
     outside = tmp_path / "outside"
     outside.mkdir()
     loose = outside / "slack-token"
-    loose.write_text("xoxb-test-token-123456789\n", encoding="utf-8")
+    loose.write_text("xoxb-test-token-123456789\n", encoding="utf-8")  # scan-secrets: allow (dummy)
     loose.chmod(0o444)
     with pytest.raises(curation.CurationError, match="group or other"):
         curation._credential(loose, credential_directory=outside)
@@ -537,7 +537,7 @@ def test_credential_rejects_symlink_even_inside_systemd_directory(
     credential_directory = systemd_root / "bbb-social-curation.service"
     credential_directory.mkdir(parents=True)
     source = tmp_path / "source-token"
-    source.write_text("xoxb-test-token-123456789\n", encoding="utf-8")
+    source.write_text("xoxb-test-token-123456789\n", encoding="utf-8")  # scan-secrets: allow (dummy)
     credential = credential_directory / "slack-token"
     credential.symlink_to(source)
     monkeypatch.setattr(curation, "SYSTEMD_CREDENTIALS_ROOT", systemd_root)

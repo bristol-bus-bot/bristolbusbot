@@ -1259,7 +1259,7 @@ def test_phone_alerts_never_carry_the_details():
         monkeypatch.setattr(aggregate_health.urllib.request, "urlopen",
                             lambda request, timeout: sent.append(json.loads(request.data)) or Response())
         monkeypatch.setattr(aggregate_health.PHONE_TOPIC.__class__, "read_text",
-                            lambda self, encoding=None: "https://ntfy.sh/busbot-alerts-abcdefghijkl\n")
+                            lambda self, encoding=None: "https://ntfy.sh/busbot-alerts-abcdefghijkl\n")  # scan-secrets: allow (dummy)
         aggregate_health.notify_phone(
             ":rotating_light: *Bristol Bus Bot needs attention*\nGitHub build: <https://github.com/x|run 1>",
             urgent=True)
@@ -1277,7 +1277,7 @@ def test_notify_sends_urgent_alerts_to_slack_and_the_phone(tmp_path, monkeypatch
     webhook = tmp_path / "webhook"
     webhook.write_text(FAKE_HOOK + "\n")
     topic = tmp_path / "ntfy"
-    topic.write_text("https://ntfy.sh/busbot-alerts-abcdefghijkl\n")
+    topic.write_text("https://ntfy.sh/busbot-alerts-abcdefghijkl\n")  # scan-secrets: allow (dummy)
     monkeypatch.setattr(aggregate_health, "WEBHOOK", webhook)
     monkeypatch.setattr(aggregate_health, "PHONE_TOPIC", topic)
     sent = []
