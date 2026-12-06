@@ -1842,7 +1842,10 @@ def unpublished_target_note(today: date | None = None,
     if today.weekday() != 0:
         return []
     try:
-        data = json.loads((path or PUBLISHED).read_text(encoding="utf-8"))
+        if path is None:
+            summary_path = PUBLISHED.with_name("audit_summary.json")
+            path = summary_path if summary_path.exists() else PUBLISHED
+        data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return []
     if not isinstance(data, dict)             or data.get("current_target_status") != "not_yet_published":

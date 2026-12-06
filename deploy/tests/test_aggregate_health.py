@@ -1470,6 +1470,51 @@ def test_a_missing_punctuality_target_is_a_weekly_note(tmp_path):
     assert aggregate_health.unpublished_target_note(_date(2027, 4, 5), tmp_path / "absent") == []
 
 
+def test_unpublished_target_note_prefers_audit_summary_over_full_audit_data(
+    tmp_path, monkeypatch
+):
+    from pathlib import Path
+
+    summary = tmp_path / "audit_summary.json"
+    summary.write_text(json.dumps({
+        "current_target_status": "not_yet_published",
+        "current_target_pct": None,
+        "current_target_financial_year": "2027-28",
+        "last_published_target_pct": 87,
+        "last_published_target_financial_year": "2026-27",
+    }), encoding="utf-8")
+    published = tmp_path / "audit_data.json"
+    published.write_text("{not valid json", encoding="utf-8")
+    monkeypatch.setattr(aggregate_health, "PUBLISHED", published)
+
+    reads = []
+    original_read_text = Path.read_text
+
+    def tracking_read_text(self, *args, **kwargs):
+        reads.append(self)
+        return original_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", tracking_read_text)
+
+    [note] = aggregate_health.unpublished_target_note(date(2027, 4, 5))
+    assert "2027-28" in note and "87%" in note and "2026-27" in note
+    assert reads == [summary]
+
+    # Legacy fallback: when only audit_data.json exists, read it.
+    reads.clear()
+    summary.unlink()
+    published.write_text(json.dumps({
+        "current_target_status": "not_yet_published",
+        "current_target_pct": None,
+        "current_target_financial_year": "2027-28",
+        "last_published_target_pct": 87,
+        "last_published_target_financial_year": "2026-27",
+    }), encoding="utf-8")
+    [fallback_note] = aggregate_health.unpublished_target_note(date(2027, 4, 5))
+    assert fallback_note == note
+    assert reads == [published]
+
+
 def test_failed_jobs_get_one_plain_sentence_with_reason_and_last_good_run():
     """#141: name the job, the reason and what is still safe; no codes or paths."""
     backup = {"result": "failure", "failure_code": "command_failed",
