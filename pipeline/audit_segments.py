@@ -21,6 +21,7 @@ import statistics
 from collections import defaultdict
 from datetime import datetime
 
+from audit_operators import SHOW_OPERATORS
 import route_split
 import segment_analysis
 import stop_places
@@ -61,7 +62,12 @@ def _termini_and_names(timetable, keys):
     if not segment_analysis.has_tables(timetable, "routes", "agency", "stops"):
         return termini, {}
     names = dict(timetable.execute("SELECT stop_code, stop_name FROM stops"))
-    wanted = {(k[0], k[1]) for k in keys}
+    operators = sorted(SHOW_OPERATORS)
+    allowed = set(operators)
+    wanted = {(k[0], k[1]) for k in keys if k[0] in allowed}
+    if not wanted or not operators:
+        return termini, names
+    placeholders = ",".join("?" for _ in operators)
     current, last = None, None
 
     def close():
@@ -69,13 +75,15 @@ def _termini_and_names(timetable, keys):
             termini[(current[1], current[2], current[3])].add(last)
 
     for noc, route, direction, trip, code in timetable.execute(
-            """SELECT a.agency_noc, r.route_short_name, t.direction_id, t.trip_id, s.stop_code
-                 FROM trips t JOIN routes r ON r.route_id = t.route_id
-                 JOIN agency a ON a.agency_id = r.agency_id
-                 JOIN stop_times st ON st.trip_id = t.trip_id
-                 JOIN stops s ON s.stop_id = st.stop_id
-                WHERE COALESCE(st.timepoint, 1) = 1
-                ORDER BY t.trip_id, st.stop_sequence"""):
+            f"""SELECT a.agency_noc, r.route_short_name, t.direction_id, t.trip_id, s.stop_code
+                  FROM trips t JOIN routes r ON r.route_id = t.route_id
+                  JOIN agency a ON a.agency_id = r.agency_id
+                  JOIN stop_times st ON st.trip_id = t.trip_id
+                  JOIN stops s ON s.stop_id = st.stop_id
+                 WHERE a.agency_noc IN ({placeholders})
+                   AND COALESCE(st.timepoint, 1) = 1
+                 ORDER BY t.trip_id, st.stop_sequence""",
+            operators):
         if current is None or trip != current[0]:
             close()
             current = (trip, noc, route, direction)

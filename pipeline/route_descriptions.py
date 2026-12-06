@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 
+from audit_operators import SHOW_OPERATORS
 import route_split
 import stop_places
 
@@ -54,6 +55,9 @@ def describe_pattern(stops: list[tuple[str, str]], towns: dict[str, str]) -> str
 def build(timetable, audit_conn=None, towns: dict[str, str] | None = None) -> dict[tuple[str, str], str]:
     """{(operator, route label): description}. Labels match the audit's own,
     including "4 Bath" / "4 Bristol" where a number is shared."""
+    operators = sorted(SHOW_OPERATORS)
+    if not operators:
+        return {}
     towns = stop_places.load() if towns is None else towns
     split = route_split.for_connection(audit_conn) if audit_conn is not None else route_split.RouteSplit()
     patterns: dict[tuple[str, str, int], Counter] = defaultdict(Counter)
@@ -66,16 +70,19 @@ def build(timetable, audit_conn=None, towns: dict[str, str] | None = None) -> di
             patterns[(noc, label, direction)][tuple(stops)] += 1
 
     try:
+        placeholders = ",".join("?" for _ in operators)
         rows = timetable.execute(
-            """SELECT t.trip_id, a.agency_noc, r.route_short_name, COALESCE(t.direction_id, 0),
-                      s.stop_code, s.stop_name
-                 FROM trips t JOIN routes r ON r.route_id = t.route_id
-                 JOIN agency a ON a.agency_id = r.agency_id
-                 JOIN stop_times st ON st.trip_id = t.trip_id
-                 JOIN stops s ON s.stop_id = st.stop_id
-                WHERE COALESCE(st.timepoint, 1) = 1
-                  AND r.route_short_name IS NOT NULL AND r.route_short_name != ''
-                ORDER BY t.trip_id, st.stop_sequence""")
+            f"""SELECT t.trip_id, a.agency_noc, r.route_short_name, COALESCE(t.direction_id, 0),
+                       s.stop_code, s.stop_name
+                  FROM trips t JOIN routes r ON r.route_id = t.route_id
+                  JOIN agency a ON a.agency_id = r.agency_id
+                  JOIN stop_times st ON st.trip_id = t.trip_id
+                  JOIN stops s ON s.stop_id = st.stop_id
+                 WHERE a.agency_noc IN ({placeholders})
+                   AND COALESCE(st.timepoint, 1) = 1
+                   AND r.route_short_name IS NOT NULL AND r.route_short_name != ''
+                 ORDER BY t.trip_id, st.stop_sequence""",
+            operators)
         for trip, noc, route, direction, code, name in rows:
             if current is None or trip != current[3]:
                 close()
