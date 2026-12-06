@@ -31,7 +31,6 @@ export function loadConfig(): AppConfig {
     
     // Timing constants with environment overrides. Timeouts are generous
     // because the Pi's network path to BODS can be slow.
-    const SUMMARY_INTERVAL_MS = 20 * 60 * 1000; // 20 minutes
     // eslint-disable-next-line @typescript-eslint/no-unused-vars -- Keep the configuration lookup and its validation.
     const DAILY_CLEANUP_INTERVAL_MS = intSetting('CLEANUP_INTERVAL', 86400000);
     
@@ -124,7 +123,6 @@ export function loadConfig(): AppConfig {
         },
         
         monitoring: {
-            summaryInterval: SUMMARY_INTERVAL_MS,
             metricsInterval: 60000, // 1 minute
             enableMetrics: true
         },
@@ -184,47 +182,6 @@ export function validateConfig(config: AppConfig): void {
     }
     if (config.ai.provider === 'agent-platform' && !config.ai.agentPlatformProject) {
         throw new Error('AI_PROVIDER=agent-platform needs AGENT_PLATFORM_PROJECT');
-    }
-}
-
-/**
- * Get environment-specific configuration overrides
- */
-export function getEnvironmentConfig(): Partial<AppConfig> {
-    const env = process.env.NODE_ENV || 'development';
-    
-    switch (env) {
-        case 'production':
-            return {
-                monitoring: {
-                    enableMetrics: true,
-                    summaryInterval: 1200000, // 20 minutes
-                    metricsInterval: 60000 // 1 minute
-                }
-            };
-            
-        case 'development':
-            return {
-                testMode: true,
-                monitoring: {
-                    enableMetrics: true,
-                    summaryInterval: 600000, // 10 minutes for dev
-                    metricsInterval: 60000 // 1 minute
-                }
-            };
-            
-        case 'test':
-            return {
-                testMode: true,
-                monitoring: {
-                    enableMetrics: false,
-                    summaryInterval: 120000, // 2 minutes for testing
-                    metricsInterval: 60000 // 1 minute
-                }
-            };
-            
-        default:
-            return {};
     }
 }
 
