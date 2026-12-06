@@ -1635,9 +1635,10 @@ def rollup(
                 expected, observed, coverage,
             ),
         )
-        write_histogram(route, stats)
-        write_peak(route, stats)
-        write_final_stop(route, stats)
+        if route is not None:
+            write_histogram(route, stats)
+            write_peak(route, stats)
+            write_final_stop(route, stats)
         fold_into(network_totals, stats)
 
     overall = punctuality_stats(network_totals)
