@@ -127,3 +127,17 @@ def test_repeated_validity_periods_survive_without_a_continuous_envelope():
     situation = parse_situations(doc)[0]
     assert json.loads(situation.affected_json)['validity_periods'] == periods
     assert situation.validity_start is None and situation.validity_end is None
+
+
+def test_sx_cycle_ignores_malformed_xml_without_crashing():
+    from collector import live_db
+    from collector.geo import BoundaryFilter
+    from collector.run import sx_cycle
+
+    conn = live_db.connect()
+    boundary = BoundaryFilter(None)
+    assert sx_cycle(lambda: FEED, conn, boundary, {"FBRI"})["ok"] is True
+    for bad in (b"<Siri><Broken", b"<html>bad gateway"):
+        assert sx_cycle(lambda: bad, conn, boundary, {"FBRI"}) == {"ok": False}
+    assert conn.execute(
+        "SELECT COUNT(*) FROM situations WHERE closed_at IS NULL").fetchone()[0] == 2
