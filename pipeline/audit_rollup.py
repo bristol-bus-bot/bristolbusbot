@@ -1952,7 +1952,7 @@ def rollup_frequency(conn, date_str, operators, label, *, commit=True):
     split = route_split.for_connection(conn)
     for route, first_departure, operator, route_id, direction, trip_id in cur.fetchall():
         if not route_id or direction is None:
-            unknown_routes.add(route)
+            unknown_routes.add((operator, route))
         if not first_departure:
             continue
         try:
@@ -1980,7 +1980,7 @@ def rollup_frequency(conn, date_str, operators, label, *, commit=True):
         route, operator = key[0], key[1]
         route_label = public_route(operator, labels[key], pooled)
         by_route.setdefault(route_label,[]).append(max(hours.values()))
-        if route in unknown_routes or (operator, route or "") in withheld:
+        if (operator, route) in unknown_routes or (operator, route or "") in withheld:
             doubtful.add(route_label)
     for route, peaks in by_route.items():
         classifications = {peak>=6 for peak in peaks}
