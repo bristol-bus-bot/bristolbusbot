@@ -598,7 +598,10 @@ public async processEventCollector(): Promise<void> {
     let publishing = false;
     try {
         this.appState.resetDailyCounters();
-        if (this.hasReachedDailyLimit()) return;
+        if (this.hasReachedDailyLimit()) {
+            this.appState.getAndClearBusEvents();
+            return;
+        }
         const collected = this.appState.getAndClearBusEvents();
         let snapshots: BusEvent[] = [];
         try { snapshots = this.storyProvider?.() || []; }
