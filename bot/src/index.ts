@@ -115,7 +115,9 @@ class BristolBusBot {
         this.weatherService = new WeatherService(this.config.weather);
         this.aiCommentary = new AICommentary(this.config.ai, this.appState, this.weatherService,
             new TrafficService(this.config.traffic));
-        this.socialMediaManager = new SocialMediaManager(this.config.social, this.appState);
+        this.socialMediaManager = new SocialMediaManager(this.config.social, this.appState, {
+            aiModel: this.config.ai.model,
+        });
         this.patternDetector = new PatternDetector(this.appState);
         
         // API layer
@@ -166,7 +168,7 @@ class BristolBusBot {
             // Start main monitoring loop
             this.startMonitoringLoop();
             
-            // Start periodic posting service (20-minute intervals)
+            // Start periodic posting service (20 minutes, or 30 minutes from 2027 on gemini-3.6-flash)
             this.socialMediaManager.startPeriodicPosting();
             
             // Log startup success

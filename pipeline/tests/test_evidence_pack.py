@@ -17,7 +17,13 @@ import evidence_pack  # noqa: E402
 from sample_quality import init_schema
 
 
-def database(path: Path, area: str = "South Gloucestershire") -> sqlite3.Connection:
+def database(
+    path: Path,
+    area: str = "South Gloucestershire",
+    start: date = date(2026, 2, 1),
+    end: date = date(2026, 7, 31),
+    latest_overall: date | None = date(2026, 8, 20),
+) -> sqlite3.Connection:
     connection = sqlite3.connect(path)
     connection.row_factory = sqlite3.Row
     init_schema(connection)
@@ -46,8 +52,8 @@ def database(path: Path, area: str = "South Gloucestershire") -> sqlite3.Connect
                direction INTEGER, route_id TEXT
            );"""
     )
-    day = date(2026, 2, 1)
-    while day <= date(2026, 7, 31):
+    day = start
+    while day <= end:
         key = day.strftime("%Y%m%d")
         if day.month <= 4:
             on_time = 8
@@ -86,8 +92,10 @@ def database(path: Path, area: str = "South Gloucestershire") -> sqlite3.Connect
               (key,'FBRI','area_route',json.dumps([area,route]),json.dumps(dict(readings=readings,on_time=route_on_time,
               journeys=readings,squared_weights=readings,service_days=1))))
         day += timedelta(days=1)
-    connection.execute(
-        "INSERT INTO daily_overall_summary VALUES (?,?)", ("20260820", "ALL"))
+    if latest_overall is not None:
+        connection.execute(
+            "INSERT INTO daily_overall_summary VALUES (?,?)",
+            (latest_overall.strftime("%Y%m%d"), "ALL"))
     connection.commit()
     return connection
 
@@ -304,3 +312,73 @@ def test_pack_still_renders_before_route_geography_history_exists(tmp_path):
     assert payload["routes"]["minimum_readings"] == 200
     assert "Route evidence is incomplete" in rendered
     assert "No route-level result is available" in rendered
+
+
+def test_measurement_breaks_include_final_stop_and_november_rule_changes():
+    assert evidence_pack.measurement_breaks_between(
+        date(2026, 8, 17), date(2026, 8, 21)) == []
+    assert evidence_pack.measurement_breaks_between(
+        date(2026, 8, 17), date(2026, 8, 22)) == [{
+            "date": "2026-08-22",
+            "reason": (
+                "early arrivals at the final stop are treated as on time, "
+                "preventing like-for-like comparison across earlier days"),
+        }]
+    assert evidence_pack.measurement_breaks_between(
+        date(2026, 8, 22), date(2026, 11, 24)) == []
+    assert evidence_pack.measurement_breaks_between(
+        date(2026, 8, 22), date(2026, 11, 25)) == [{
+            "date": "2026-11-25",
+            "reason": (
+                "timetabled waits, set-down-only stops and single-trip "
+                "matching rules changed; this is not a like-for-like "
+                "performance comparison"),
+        }]
+    assert evidence_pack.measurement_breaks_between(
+        date(2026, 11, 25), date(2027, 2, 28)) == []
+
+
+def test_build_report_withholds_delta_across_final_stop_and_november_breaks(tmp_path):
+    connection = database(
+        tmp_path / "audit.db",
+        start=date(2026, 8, 1),
+        end=date(2027, 1, 31),
+        latest_overall=None,
+    )
+    scope = evidence_pack.Scope("area", ("South Gloucestershire",))
+
+    across_august = evidence_pack.build_report(
+        connection, scope, "ALL", date(2026, 10, 1), 1, None, 200, None,
+        evidence_pack.PUBLIC_BASE_URL,
+    )
+    assert across_august["change_from_previous_pct_points"] is None
+    assert [item["date"] for item in across_august["comparability_breaks"]] == [
+        "2026-08-16", "2026-08-22",
+    ]
+    assert "22 August 2026" in evidence_pack.render_html(across_august)
+
+    across_november = evidence_pack.build_report(
+        connection, scope, "ALL", date(2027, 1, 1), 1, None, 200, None,
+        evidence_pack.PUBLIC_BASE_URL,
+    )
+    assert across_november["period"] == {
+        "start": "2026-12-01", "end": "2026-12-31"}
+    assert across_november["previous_period"] == {
+        "start": "2026-11-01", "end": "2026-11-30"}
+    assert across_november["change_from_previous_pct_points"] is None
+    assert "audit method changed" in across_november["change_unavailable_reason"]
+    assert across_november["comparability_breaks"] == [{
+        "date": "2026-11-25",
+        "reason": (
+            "timetabled waits, set-down-only stops and single-trip matching "
+            "rules changed; this is not a like-for-like performance comparison"),
+    }]
+    assert "25 November 2026" in evidence_pack.render_html(across_november)
+
+    after_november = evidence_pack.build_report(
+        connection, scope, "ALL", date(2027, 2, 1), 1, None, 200, None,
+        evidence_pack.PUBLIC_BASE_URL,
+    )
+    assert after_november["comparability_breaks"] == []
+    assert after_november["change_from_previous_pct_points"] == 20.0
+    assert after_november["change_unavailable_reason"] is None
