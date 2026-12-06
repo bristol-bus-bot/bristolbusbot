@@ -199,6 +199,83 @@ def boot_started_at() -> datetime | None:
     return None
 
 
+def _running_state(
+    started_at_raw: object,
+    *units: str,
+    template_glob: str | None = None,
+) -> tuple[bool, str | None]:
+    """Report whether a job recorded as ``running`` is actually dead."""
+    boot = boot_started_at()
+    if started_at_raw and boot is not None:
+        try:
+            started_at = datetime.fromisoformat(
+                str(started_at_raw).replace("Z", "+00:00"))
+        except ValueError:
+            started_at = None
+        if started_at is not None and started_at.tzinfo is not None \
+                and started_at < boot:
+            return True, "interrupted_by_restart"
+
+    saw_loaded = False
+    for unit in units:
+        try:
+            proc = subprocess.run(
+                ["systemctl", "show", unit, "-p", "LoadState", "-p", "ActiveState"],
+                capture_output=True, text=True, check=False, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            return False, None
+        props = dict(
+            line.split("=", 1)
+            for line in (getattr(proc, "stdout", "") or "").splitlines()
+            if "=" in line
+        )
+        if props.get("LoadState") != "loaded":
+            continue
+        saw_loaded = True
+        if props.get("ActiveState") not in {"inactive", "failed"}:
+            return False, None
+
+    if template_glob:
+        prefix, star, suffix = template_glob.partition("*")
+        if not star or not prefix:
+            return False, None
+        probe_unit = f"{prefix}auto{suffix}"
+        try:
+            probe = subprocess.run(
+                ["systemctl", "show", probe_unit, "-p", "LoadState", "-p", "ActiveState"],
+                capture_output=True, text=True, check=False, timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            return False, None
+        props = dict(
+            line.split("=", 1)
+            for line in (getattr(probe, "stdout", "") or "").splitlines()
+            if "=" in line
+        )
+        if props.get("LoadState") == "loaded":
+            saw_loaded = True
+            if props.get("ActiveState") in {
+                    "active", "activating", "reloading", "deactivating"}:
+                return False, None
+            try:
+                listed = subprocess.run(
+                    ["systemctl", "list-units", "--plain", "--no-legend",
+                     "--state=active,activating,reloading", template_glob],
+                    capture_output=True, text=True, check=False, timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                return False, None
+            if getattr(listed, "returncode", 0) != 0:
+                return False, None
+            for line in (getattr(listed, "stdout", "") or "").splitlines():
+                parts = line.split()
+                if parts and parts[0].startswith(prefix) \
+                        and parts[0].endswith(suffix):
+                    return False, None
+
+    if saw_loaded:
+        return True, "ended_without_result"
+    return False, None
+
+
 def job_checks() -> tuple[dict, list[str]]:
     checks, issues = {}, []
     boot = boot_started_at()
@@ -283,6 +360,7 @@ def timetable_delivery_check() -> tuple[dict, list[str]]:
             "last_skipped_at": job.get("last_skipped_at"),
             "age_hours": round(age_h, 2) if age_h is not None else None,
             "failure_code": job.get("failure_code"),
+            "last_started_at": job.get("last_started_at"),
             "last_finished_at": job.get("last_finished_at"),
             "last_failure_at": job.get("last_failure_at"),
         }
@@ -361,6 +439,7 @@ def timetable_promotion_check() -> tuple[dict, list[str]]:
             "last_skipped_at": job.get("last_skipped_at"),
             "age_hours": round(age_h, 2) if age_h is not None else None,
             "failure_code": job.get("failure_code"),
+            "last_started_at": job.get("last_started_at"),
             "last_finished_at": job.get("last_finished_at"),
             "last_failure_at": job.get("last_failure_at"),
         }
@@ -382,6 +461,7 @@ def timetable_promotion_check() -> tuple[dict, list[str]]:
         result["last_attempt"] = {
             "outcome": outcome,
             "mode": detail.get("mode"),
+            "started_at": detail.get("started_at"),
             "finished_at": finished,
             "age_hours": round(age_h, 2) if age_h is not None else None,
             "run_id": detail.get("run_id"),
@@ -549,6 +629,52 @@ def timetable_automation_check() -> tuple[dict, list[str]]:
     # in that small window; the old attempt must not be reclassified as a new
     # failure while the scheduled update is still in progress.
     if delivery_job.get("result") == "running":
+        stale, reason = _running_state(
+            delivery_job.get("last_started_at")
+            or delivery_attempt.get("started_at"),
+            "bbb-timetable-shadow-auto.service",
+            template_glob="bbb-timetable-shadow@*.service",
+        )
+        if stale:
+            failure_code = (
+                "interrupted_by_restart"
+                if reason == "interrupted_by_restart"
+                else "shadow_interrupted"
+            )
+            boot = (
+                boot_started_at()
+                if reason == "interrupted_by_restart"
+                else None
+            )
+            finished_at = (
+                (boot.isoformat() if boot is not None else None)
+                or delivery_job.get("last_started_at")
+                or delivery_attempt.get("started_at")
+                or delivery_job.get("last_finished_at")
+                or utcnow().isoformat()
+            )
+            result.update({
+                "status": "failed",
+                "phase": "shadow",
+                "failure_code": failure_code,
+                "last_attempt": {
+                    "outcome": "failure",
+                    "run_id": delivery_attempt.get("run_id"),
+                    "database_sha256": delivery_attempt.get("database_sha256"),
+                    "finished_at": finished_at,
+                    "failure_code": failure_code,
+                    "context": {"phase": "shadow"},
+                },
+                "promotion_expected": False,
+                "summary": (
+                    "scheduled timetable check was interrupted by a restart"
+                    if reason == "interrupted_by_restart"
+                    else "scheduled timetable check stopped without recording a result"
+                ),
+                "next_action": "fresh delivery at the next due check",
+            })
+            issues.append("job:timetable-automation")
+            return result, sorted(set(issues))
         result.update({
             "status": "pending",
             "phase": "shadow",
@@ -665,6 +791,47 @@ def timetable_automation_check() -> tuple[dict, list[str]]:
         finished = delivery_attempt.get("finished_at")
         age_h = age_seconds(str(finished)) / 3600 if finished else None
         if age_h is not None and age_h <= 1:
+            if promotion_job.get("result") == "running" \
+                    and promotion_job.get("last_started_at") \
+                    and _not_older(promotion_job.get("last_started_at"), finished):
+                stale, reason = _running_state(
+                    promotion_job.get("last_started_at"),
+                    template_glob="bbb-timetable-promote@*.service",
+                )
+                if stale:
+                    failure_code = reason or "ended_without_result"
+                    boot = (
+                        boot_started_at()
+                        if failure_code == "interrupted_by_restart"
+                        else None
+                    )
+                    finished_at = (
+                        (boot.isoformat() if boot is not None else None)
+                        or promotion_job.get("last_started_at")
+                        or utcnow().isoformat()
+                    )
+                    result.update({
+                        "status": "failed",
+                        "phase": "promotion",
+                        "promotion_expected": False,
+                        "failure_code": failure_code,
+                        "last_attempt": {
+                            "outcome": "failure",
+                            "run_id": delivery_attempt.get("run_id"),
+                            "database_sha256": delivery_attempt.get("database_sha256"),
+                            "finished_at": finished_at,
+                            "failure_code": failure_code,
+                            "context": {"phase": "promotion"},
+                        },
+                        "summary": (
+                            "correlated promotion job was interrupted by a restart"
+                            if failure_code == "interrupted_by_restart"
+                            else "correlated promotion job stopped without recording a result"
+                        ),
+                        "next_action": "inspect the correlated promotion job",
+                    })
+                    issues.append("job:timetable-automation")
+                    return result, sorted(set(issues))
             result.update({
                 "status": "pending",
                 "phase": "promotion",
@@ -704,13 +871,57 @@ def timetable_automation_check() -> tuple[dict, list[str]]:
             "next_action": "next scheduled due check",
         })
     elif outcome == "running":
-        result.update({
-            "status": "pending",
-            "phase": "promotion",
-            "promotion_expected": True,
-            "summary": "correlated promotion transaction is running",
-            "next_action": "wait for the bounded transaction",
-        })
+        stale, reason = _running_state(
+            promotion_attempt.get("started_at"),
+            template_glob="bbb-timetable-promote@*.service",
+        )
+        if not stale and promotion_job.get("result") == "running":
+            stale, reason = _running_state(
+                promotion_job.get("last_started_at"),
+                template_glob="bbb-timetable-promote@*.service",
+            )
+        if stale:
+            failure_code = reason or "ended_without_result"
+            boot = (
+                boot_started_at()
+                if failure_code == "interrupted_by_restart"
+                else None
+            )
+            finished_at = (
+                (boot.isoformat() if boot is not None else None)
+                or promotion_attempt.get("started_at")
+                or promotion_job.get("last_started_at")
+                or utcnow().isoformat()
+            )
+            failed_attempt = dict(promotion_attempt)
+            failed_attempt.update({
+                "outcome": "failure",
+                "finished_at": failed_attempt.get("finished_at") or finished_at,
+                "failure_code": failure_code,
+                "context": {"phase": "promotion"},
+            })
+            result.update({
+                "status": "failed",
+                "phase": "promotion",
+                "promotion_expected": False,
+                "failure_code": failure_code,
+                "last_attempt": failed_attempt,
+                "summary": (
+                    "correlated promotion transaction was interrupted by a restart"
+                    if failure_code == "interrupted_by_restart"
+                    else "correlated promotion transaction stopped without recording a result"
+                ),
+                "next_action": "inspect the correlated promotion job",
+            })
+            issues.append("job:timetable-automation")
+        else:
+            result.update({
+                "status": "pending",
+                "phase": "promotion",
+                "promotion_expected": True,
+                "summary": "correlated promotion transaction is running",
+                "next_action": "wait for the bounded transaction",
+            })
     else:
         result.update({
             "status": "failed",
@@ -782,12 +993,67 @@ def _fleet_job(name: str) -> dict[str, object]:
         return {
             "result": last_result,
             "last_ok_at": last_ok,
+            "last_started_at": value.get("last_started_at"),
             "last_finished_at": last_finished,
             "age_hours": round(age_h, 2) if age_h is not None else None,
             "failure_code": value.get("failure_code"),
         }
     except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
         return {"result": "missing", "error": type(exc).__name__}
+
+
+def _job_is_actively_running(job: dict[str, object], unit: str) -> bool:
+    if job.get("result") != "running":
+        return False
+    started_raw = job.get("last_started_at")
+    started_at: datetime | None = None
+    if started_raw:
+        try:
+            parsed = datetime.fromisoformat(
+                str(started_raw).replace("Z", "+00:00"))
+        except ValueError:
+            parsed = None
+        if parsed is not None and parsed.tzinfo is not None:
+            started_at = parsed
+            boot = boot_started_at()
+            if boot is not None and started_at < boot:
+                return False
+    try:
+        proc = subprocess.run(
+            ["systemctl", "show", unit, "-p", "LoadState", "-p", "ActiveState"],
+            capture_output=True, text=True, check=False, timeout=5)
+        props = dict(
+            line.split("=", 1)
+            for line in (getattr(proc, "stdout", "") or "").splitlines()
+            if "=" in line
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        props = {}
+    if props.get("LoadState") == "loaded":
+        return props.get("ActiveState") in {
+            "active", "activating", "reloading", "deactivating"}
+    if started_at is not None \
+            and (utcnow() - started_at.astimezone(timezone.utc)).total_seconds() > 3600:
+        return False
+    return True
+
+
+def _active_or_dead_phase(
+    jobs: dict[str, dict[str, object]],
+    steps: tuple[tuple[str, str, str], ...],
+) -> tuple[str | None, str | None]:
+    """Classify any ``running`` step as genuinely active or dead/restarted."""
+    dead_phase: str | None = None
+    for phase, job_name, unit in steps:
+        job = jobs.get(job_name) or {}
+        if job.get("result") != "running":
+            continue
+        if _job_is_actively_running(job, unit):
+            return "active", phase
+        dead_phase = dead_phase or phase
+    if dead_phase is not None:
+        return "dead", dead_phase
+    return None, None
 
 
 def fleet_automation_check() -> tuple[dict, list[str]]:
@@ -825,6 +1091,20 @@ def fleet_automation_check() -> tuple[dict, list[str]]:
         for name in ("fleet-refresh", "fleet-stage", "enrichment-promote-fleet")
     }
     result["jobs"] = jobs
+    steps = (
+        ("refresh", "fleet-refresh", "bbb-fleet-refresh.service"),
+        ("stage", "fleet-stage", "bbb-fleet-stage.service"),
+        ("promotion", "enrichment-promote-fleet",
+         "bbb-enrichment-promote@fleet.service"),
+    )
+    running_state, running_phase = _active_or_dead_phase(jobs, steps)
+    if running_state == "dead":
+        result.update({
+            "status": "failed",
+            "phase": running_phase,
+            "failure_code": "refresh_or_promotion_failed",
+        })
+        return result, ["job:fleet-automation"]
     if any(job.get("result") == "missing" for job in jobs.values()):
         if any(job.get("result") == "failure" for job in jobs.values()):
             result.update({
@@ -832,6 +1112,13 @@ def fleet_automation_check() -> tuple[dict, list[str]]:
                 "failure_code": "refresh_or_promotion_failed",
             })
             return result, ["job:fleet-automation"]
+        if running_state == "active":
+            result.update({
+                "status": "pending",
+                "phase": running_phase,
+                "summary": f"{running_phase} is currently running",
+            })
+            return result, []
         result["summary"] = "enabled; waiting for the first commissioned run"
         return result, []
 
@@ -870,12 +1157,27 @@ def fleet_automation_check() -> tuple[dict, list[str]]:
             "operator_transitions": shadow.get("operator_transitions", []),
         }
     except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        if running_state == "active":
+            result.update({
+                "status": "pending",
+                "phase": running_phase,
+                "summary": f"{running_phase} is currently running",
+            })
+            return result, []
         result.update({
             "status": "failed",
             "failure_code": "missing_detail",
             "error": type(exc).__name__,
         })
         return result, ["job:fleet-automation"]
+
+    if running_state == "active":
+        result.update({
+            "status": "pending",
+            "phase": running_phase,
+            "summary": f"{running_phase} is currently running",
+        })
+        return result, []
 
     refresh = jobs["fleet-refresh"]
     stage = jobs["fleet-stage"]
@@ -958,6 +1260,20 @@ def locality_automation_check() -> tuple[dict, list[str]]:
         "trigger": "successful timetable promotion check",
         "jobs": jobs,
     }
+    steps = (
+        ("refresh", "locality-refresh", "bbb-locality-refresh.service"),
+        ("stage", "locality-stage", "bbb-locality-stage.service"),
+        ("promotion", "enrichment-promote-localities",
+         "bbb-enrichment-promote@localities.service"),
+    )
+    running_state, running_phase = _active_or_dead_phase(jobs, steps)
+    if running_state == "dead":
+        result.update({
+            "status": "failed",
+            "phase": running_phase,
+            "failure_code": "refresh_or_promotion_failed",
+        })
+        return result, ["job:locality-automation"]
     if any(job.get("result") == "missing" for job in jobs.values()):
         if any(job.get("result") == "failure" for job in jobs.values()):
             result.update({
@@ -965,6 +1281,13 @@ def locality_automation_check() -> tuple[dict, list[str]]:
                 "failure_code": "refresh_or_promotion_failed",
             })
             return result, ["job:locality-automation"]
+        if running_state == "active":
+            result.update({
+                "status": "pending",
+                "phase": running_phase,
+                "summary": f"{running_phase} is currently running",
+            })
+            return result, []
         result["summary"] = "waiting for the first commissioned run"
         return result, []
     try:
@@ -990,12 +1313,26 @@ def locality_automation_check() -> tuple[dict, list[str]]:
             "recovery_healthy": promotion.get("recovery_healthy"),
         }
     except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+        if running_state == "active":
+            result.update({
+                "status": "pending",
+                "phase": running_phase,
+                "summary": f"{running_phase} is currently running",
+            })
+            return result, []
         result.update({
             "status": "failed",
             "failure_code": "missing_detail",
             "error": type(exc).__name__,
         })
         return result, ["job:locality-automation"]
+    if running_state == "active":
+        result.update({
+            "status": "pending",
+            "phase": running_phase,
+            "summary": f"{running_phase} is currently running",
+        })
+        return result, []
     refresh = jobs["locality-refresh"]
     stage = jobs["locality-stage"]
     promote = jobs["enrichment-promote-localities"]
@@ -1131,6 +1468,25 @@ def blurb_generation_check() -> tuple[dict, list[str]]:
                        "failure_code": job.get("failure_code")
                        or "generation_failed"})
         return result, ["job:blurb-generation"]
+    if job.get("result") == "running":
+        stale, reason = _running_state(
+            job.get("last_started_at"), "bbb-blurb-generate.service")
+        if stale:
+            result.update({
+                "status": "failed",
+                "failure_code": reason,
+                "summary": (
+                    "bus-description check was interrupted by a restart"
+                    if reason == "interrupted_by_restart"
+                    else "bus-description check stopped without recording a result"
+                ),
+            })
+            return result, ["job:blurb-generation"]
+        result.update({
+            "status": "pending",
+            "summary": "bus-description check is running",
+        })
+        return result, []
     age = job.get("age_hours")
     if job.get("result") in {"success", "skipped"} and (
             not isinstance(age, (int, float)) or age > BLURB_MAX_AGE_HOURS):

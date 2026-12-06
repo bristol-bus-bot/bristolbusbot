@@ -174,8 +174,9 @@ def match_vehicle(index: dict, operator: str,
 def load_observed(live_db: Path, audit_db: Path,
                   days: int) -> set[tuple[str, str]]:
     observed: set[tuple[str, str]] = set()
-    cutoff_time = (utcnow() - timedelta(days=days)).isoformat()
-    cutoff_date = (utcnow().date() - timedelta(days=days)).isoformat()
+    now = utcnow()
+    cutoff_time = (now - timedelta(days=days)).isoformat()
+    cutoff_date = (now.date() - timedelta(days=days)).strftime("%Y%m%d")
     with connect_read_only(live_db) as connection:
         rows = connection.execute(
             "SELECT DISTINCT operator_ref, vehicle_ref FROM vehicles "
