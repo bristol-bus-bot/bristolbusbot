@@ -81,3 +81,17 @@ def test_same_named_ends_with_one_unknown_town_read_as_from():
     assert route_descriptions.describe_pattern(
         [("BUS", "Bus Station"), ("CLIF", "Clifton Down"), ("FARAWAY", "Bus Station")], TOWNS
     ) == "From Bus Station (Bristol), via Clifton"
+
+
+def test_unexpected_errors_inside_route_descriptions_propagate(monkeypatch):
+    import pytest
+
+    tt = timetable([("t1", "X6", 0, ["BUS", "CLIF"])])
+
+    class BrokenSplit:
+        def route(self, *args, **kwargs):
+            raise TypeError("broken split")
+
+    monkeypatch.setattr(route_descriptions.route_split, "RouteSplit", BrokenSplit)
+    with pytest.raises(TypeError, match="broken split"):
+        route_descriptions.build(tt, towns=TOWNS)

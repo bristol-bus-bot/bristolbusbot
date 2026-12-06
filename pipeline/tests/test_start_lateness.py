@@ -53,3 +53,19 @@ def test_figures_attach_to_period_route_rows():
     added = start_lateness.attach(summary, {("LEMB", "20"): {"morning_min": 1.0}})
     assert added == 1
     assert summary["period"]["by_operator"]["LEMB"]["routes"][0]["start_lateness"] == {"morning_min": 1.0}
+
+
+def test_missing_observations_table_returns_empty_but_bugs_propagate(monkeypatch):
+    import pytest
+
+    assert start_lateness.build(sqlite3.connect(":memory:"), DAYS, public_route, NETWORK_LABEL) == {}
+
+    conn = database({"20": {7: 30}})
+
+    class BrokenSplit:
+        def route(self, *args, **kwargs):
+            raise TypeError("broken split")
+
+    monkeypatch.setattr(start_lateness.route_split, "for_connection", lambda c: BrokenSplit())
+    with pytest.raises(TypeError, match="broken split"):
+        start_lateness.build(conn, DAYS, public_route, NETWORK_LABEL)

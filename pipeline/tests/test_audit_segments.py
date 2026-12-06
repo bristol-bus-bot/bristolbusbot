@@ -110,3 +110,16 @@ def test_rollup_day_replaces_rows(tmp_path):
     assert audit_segments.rollup_day(audit, tt, "20261005") == 2
     rows = audit.execute("SELECT from_stop, to_stop, to_terminus, changes_json FROM daily_segment_changes ORDER BY from_stop").fetchall()
     assert [tuple(r) for r in rows] == [("A", "B", 0, "[60]"), ("B", "C", 1, "[60]")]
+
+
+def test_missing_segments_table_returns_empty_but_unexpected_errors_propagate():
+    import pytest
+
+    assert audit_segments.build(sqlite3.connect(":memory:"), WINDOW, "ALL", public_route) == {}
+
+    class BrokenConn:
+        def execute(self, *args, **kwargs):
+            raise RuntimeError("unexpected failure")
+
+    with pytest.raises(RuntimeError, match="unexpected failure"):
+        audit_segments.build(BrokenConn(), WINDOW, "ALL", public_route)
