@@ -172,3 +172,44 @@ def test_the_confidence_check_files_evidence_under_the_split_labels(monkeypatch)
     keys = {row[0] for row in conn.execute(
         "SELECT scope_key FROM daily_sample_support WHERE operator = 'FBRI' AND scope = 'route'")}
     assert keys == {"4 Bath", "4 Bristol"}
+
+
+def test_unmapped_stops_never_create_null_areas_or_split_single_town_routes():
+    conn = database()
+    day = "20261023"
+    # Single-area route with one route ID starting at an unmapped stop must not split.
+    schedule(conn, day, "SEVENTY-BRIS", "70", "R-70-BRIS", "bris1")
+    schedule(conn, day, "SEVENTY-UNKNOWN", "70", "R-70-UNKNOWN", "nowhere")
+    # Shared route with an unmapped-only route ID and an unmapped-start ID with Bristol readings.
+    schedule(conn, day, "BATH-A", "4", "R-BATH", "bath1")
+    schedule(conn, day, "BRIS-A", "4", "R-BRIS", "bris1")
+    schedule(conn, day, "UNKNOWN-A", "4", "R-UNKNOWN", "nowhere")
+    schedule(conn, day, "CROSS-A", "4", "R-CROSS", "nowhere")
+    reading(conn, day, "CROSS-A", "4", "bris2", 0)
+
+    split = route_split.build(conn, GEO)
+
+    assert split.shared == {("FBRI", "4")}
+    assert split.route("FBRI", "70", "SEVENTY-BRIS") == "70"
+    assert split.route("FBRI", "70", "SEVENTY-UNKNOWN") == "70"
+    assert None not in split.area_routes.get(("FBRI", "70"), {})
+    assert None not in split.area_routes[("FBRI", "4")]
+    assert None not in split.area_routes[("FBRI", "4")].values()
+    assert None not in split.trip_areas.values()
+    assert split.route("FBRI", "4", "BATH-A") == "4 Bath"
+    assert split.route("FBRI", "4", "BRIS-A") == "4 Bristol"
+    assert split.route("FBRI", "4", "UNKNOWN-A") == "4"
+    assert split.route("FBRI", "4", "CROSS-A") == "4 Bristol"
+    assert split.route("FBRI", "4", "UNSCHEDULED", "nowhere") == "4"
+
+
+def test_served_and_components_ignore_zero_or_empty_profiles():
+    from collections import Counter
+
+    assert route_split._served(Counter({None: 0})) == set()
+    assert route_split._served(Counter({"Bath": 0})) == set()
+    assert route_split._components({
+        "R-BATH": Counter({"Bath": 1}),
+        "R-EMPTY": Counter(),
+        "R-ZERO": Counter({None: 0}),
+    }) == [["R-BATH"]]
