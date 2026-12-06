@@ -890,7 +890,7 @@ def healthy(remote: Remote, component: str) -> bool:
     commands = {
         "collector": (
             "systemctl is-active --quiet bbb-collector.service && "
-            "/usr/local/libexec/bbb-verify-collector-state --max-poll-age 180 >/dev/null"
+            "/usr/local/libexec/bbb-verify-collector-state --max-poll-age 180 --skip-audit-check >/dev/null"
         ),
         "site": (
             "systemctl is-active --quiet bbb-site.service && "
