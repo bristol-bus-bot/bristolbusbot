@@ -293,7 +293,6 @@ export interface AppConfig {
         clusterThreshold: number;
     };
     monitoring: {
-        summaryInterval: number;
         metricsInterval: number;
         enableMetrics: boolean;
     };
