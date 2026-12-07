@@ -42,6 +42,13 @@ export function bandFor(iso: string): { band: string; dayType: 'weekday' | 'week
     return { band, dayType: ['Sat', 'Sun'].includes(weekday) ? 'weekend' : 'weekday' };
 }
 
+function directionId(direction?: string): 0 | 1 | null {
+    const d = (direction || '').trim().toLowerCase();
+    if (d === 'outbound' || d === 'out') return 0;
+    if (d === 'inbound' || d === 'inb') return 1;
+    return null;
+}
+
 export class TimetableFit {
     private cache = new Map<string, { mtimeMs: number; data: any }>();
 
@@ -77,8 +84,10 @@ export class TimetableFit {
         const items: any[] = Object.keys(routes)
             .filter(key => key === event.line || key.startsWith(`${event.line} `))
             .flatMap(key => (Array.isArray(routes[key]) ? routes[key] : []));
+        const dir = directionId(event.direction);
         const item = items.find(i => i && i.kind === 'tight' && i.to_stop === event.lastStopCode
-            && i.band === slot!.band && i.day_type === slot!.dayType);
+            && i.band === slot!.band && i.day_type === slot!.dayType
+            && (typeof i.direction !== 'number' || (dir !== null && i.direction === dir)));
         if (!item) return null;
         return {
             route: event.line, from: String(item.from), to: String(item.to),

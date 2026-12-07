@@ -49,3 +49,36 @@ def test_fleet_rows_are_filed_under_their_rollup_label_with_tagged_pooled_routes
     assert set(rows)=={'ALL','SSWL'}
     assert sorted(r for r,_ in rows['ALL'])==['13','13 Stagecoach']
     assert rows['SSWL']==[['13',1]]
+
+
+def test_unknown_route_metadata_only_marks_that_operator_doubtful():
+    c = sqlite3.connect(":memory:")
+    c.executescript("""
+        CREATE TABLE expected_trips(service_date, operator, route, first_departure, route_id, direction);
+        CREATE TABLE daily_route_class(service_date, operator, route, frequent, peak_hour_journeys);
+    """)
+    for n in range(6):
+        # FBRI has complete route_id and direction on routes 9 and 10.
+        c.execute(
+            "INSERT INTO expected_trips VALUES (?,?,?,?,?,?)",
+            ("20260907", "FBRI", "9", f"08:{n*10:02}:00", "FBRI-9", 0),
+        )
+        c.execute(
+            "INSERT INTO expected_trips VALUES (?,?,?,?,?,?)",
+            ("20260907", "FBRI", "10", f"08:{n*10:02}:00", "FBRI-10", 0),
+        )
+        # SSWL is missing direction on route 9 and route_id on route 10.
+        c.execute(
+            "INSERT INTO expected_trips VALUES (?,?,?,?,?,?)",
+            ("20260907", "SSWL", "9", f"08:{n*10:02}:00", "SSWL-9", None),
+        )
+        c.execute(
+            "INSERT INTO expected_trips VALUES (?,?,?,?,?,?)",
+            ("20260907", "SSWL", "10", f"08:{n*10:02}:00", None, 0),
+        )
+    rollup_frequency(c, "20260907", ["FBRI", "SSWL"], "ALL")
+    rollup_frequency(c, "20260907", ["FBRI"], "FBRI")
+    pooled = dict(c.execute("SELECT route, frequent FROM daily_route_class WHERE operator='ALL'"))
+    assert pooled == {"9": 1, "9 Stagecoach": None, "10": 1, "10 Stagecoach": None}
+    fbri = dict(c.execute("SELECT route, frequent FROM daily_route_class WHERE operator='FBRI'"))
+    assert fbri == {"9": 1, "10": 1}

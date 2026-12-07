@@ -324,3 +324,74 @@ def test_diagnostics_keep_distinct_overlapping_trip_editions():
     entries = [details["chosen"], *details["alternatives"]]
     assert {row["trip_id"]: row["timetable_edition"] for row in entries} == {
         "T_OUT": "20260601", "T_NEW": "20260608"}
+
+
+def test_exact_early_morning_prefers_today_over_yesterday():
+    connection = build()
+    connection.executescript("""
+        INSERT INTO calendar VALUES
+            ('WED_ONLY',0,0,1,0,0,0,0,'20260601','20260630'),
+            ('THU_ONLY',0,0,0,1,0,0,0,'20260601','20260630');
+        INSERT INTO trips VALUES
+            ('T_WED_EARLY','R75F','WED_ONLY','Hengrove','',0,'','',0,'VJ_EARLY'),
+            ('T_THU_EARLY','R75F','THU_ONLY','Hengrove','',0,'','',0,'VJ_EARLY');
+        INSERT INTO stop_times VALUES
+            ('T_WED_EARLY','05:30:00','05:30:00','S1',0,'',0,0,NULL,1),
+            ('T_THU_EARLY','05:30:00','05:30:00','S1',0,'',0,0,NULL,1);
+    """)
+    thu_0530 = datetime(2026, 6, 11, 5, 30, tzinfo=LDN)
+    match = match_vehicle(
+        connection.cursor(), "FBRI", "75", "outbound", thu_0530,
+        "VJ_EARLY", enable_exact=True)
+    assert match and match.trip_id == "T_THU_EARLY"
+
+    # When today has no matching journey, yesterday's daytime (<24:00) trip must not match.
+    connection.execute("DELETE FROM trips WHERE trip_id='T_THU_EARLY'")
+    assert match_exact(connection.cursor(), "FBRI", "VJ_EARLY", thu_0530, "75") is None
+
+
+def test_exact_post_midnight_only_falls_back_to_yesterday_24h_plus_trips():
+    connection = build()
+    connection.executescript("""
+        INSERT INTO calendar VALUES
+            ('WED_ONLY',0,0,1,0,0,0,0,'20260601','20260630'),
+            ('THU_ONLY',0,0,0,1,0,0,0,'20260601','20260630');
+        INSERT INTO trips VALUES
+            ('T_WED_DAY','R75F','WED_ONLY','Hengrove','',0,'','',0,'VJ_MIDNIGHT'),
+            ('T_WED_NIGHT','R75F','WED_ONLY','Hengrove','',0,'','',0,'VJ_MIDNIGHT'),
+            ('T_THU_NIGHT','R75F','THU_ONLY','Hengrove','',0,'','',0,'VJ_MIDNIGHT');
+        INSERT INTO stop_times VALUES
+            ('T_WED_DAY','14:00:00','14:00:00','S1',0,'',0,0,NULL,1),
+            ('T_WED_NIGHT','24:15:00','24:15:00','S1',0,'',0,0,NULL,1),
+            ('T_THU_NIGHT','24:15:00','24:15:00','S1',0,'',0,0,NULL,1);
+    """)
+    thu_0015 = datetime(2026, 6, 11, 0, 15, tzinfo=LDN)
+    match = match_exact(connection.cursor(), "FBRI", "VJ_MIDNIGHT", thu_0015, "75")
+    assert match and match.trip_id == "T_WED_NIGHT"
+
+    # Remove the 24:15:00 trip: yesterday's 14:00:00 and today's 24:15:00 must not match at 00:15.
+    connection.execute("DELETE FROM trips WHERE trip_id='T_WED_NIGHT'")
+    assert match_exact(connection.cursor(), "FBRI", "VJ_MIDNIGHT", thu_0015, "75") is None
+
+
+def test_exact_respects_vehicle_position_across_towns():
+    connection = build()
+    connection.execute(
+        "UPDATE trips SET vehicle_journey_code='VJ_41_SHARED' WHERE trip_id IN ('T_41_FAR', 'T_41_CITY')")
+    city = match_vehicle(
+        connection.cursor(), "FBRI", "41", "inbound", JUNE_TUE_1606,
+        "VJ_41_SHARED", enable_exact=True, vehicle_pos=BRISTOL_POS)
+    assert city and city.trip_id == "T_41_CITY" and city.tier == "exact"
+
+    far = match_vehicle(
+        connection.cursor(), "FBRI", "41", "inbound", JUNE_TUE_1606,
+        "VJ_41_SHARED", enable_exact=True, vehicle_pos=(51.3800, -2.3600))
+    assert far and far.trip_id == "T_41_FAR" and far.tier == "exact"
+
+    assert match_exact(
+        connection.cursor(), "FBRI", "VJ_41_SHARED", JUNE_TUE_1606, "41",
+        vehicle_pos=(52.5, -1.9)) is None
+    far_only = match_vehicle(
+        connection.cursor(), "FBRI", "41", "inbound", JUNE_TUE_1606,
+        "VJ_41_SHARED", enable_exact=True, vehicle_pos=(52.5, -1.9))
+    assert far_only is None
