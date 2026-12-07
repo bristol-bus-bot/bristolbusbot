@@ -6,8 +6,22 @@ import test from 'node:test';
 import { DateTime } from 'luxon';
 
 import { ApplicationState } from '../dist/services/application-state.js';
-import { greetingDay, HolidaySchedule, holidayMessage, noServiceDay } from '../dist/services/holiday-schedule.js';
+import { AICommentary, emDashesToCommas } from '../dist/services/ai-commentary.js';
+import {
+  cleanEditorialPost,
+  containsSourceReference,
+  jargonIssues,
+  namesAnotherOperator,
+} from '../dist/services/editorial-commentary-policy.js';
+import {
+  greetingDay,
+  holidayGreetingIssues,
+  HolidaySchedule,
+  holidayMessage,
+  noServiceDay,
+} from '../dist/services/holiday-schedule.js';
 import { SocialMediaManager } from '../dist/services/social-media.js';
+import { factualStoryIssues, openingIssues } from '../dist/services/story-brief.js';
 
 const uk = iso => DateTime.fromISO(iso, { zone: 'Europe/London' });
 
@@ -116,7 +130,7 @@ test('Christmas Day pauses monitoring and periodic posting, drains events, and p
   await h.schedule.tick(uk('2026-12-25T08:00'));
   await h.schedule.tick(uk('2026-12-25T08:01'));
   assert.deepEqual(h.published, [
-    'The one day of the year with a flawless punctuality record: no buses. Merry Christmas from the Pi.',
+    'Every bus in Bristol is exactly where it should be today. In the depot. Merry Christmas.',
   ]);
   assert.equal(JSON.parse(readFileSync(h.path, 'utf8'))['2026-12-25'], 'Christmas Day');
 
@@ -144,7 +158,7 @@ test('Boxing Day pauses neither monitoring nor periodic posting and posts greeti
   assert.equal(h.published.length, 2);
   assert.equal(
     h.published[1],
-    "Holiday timetable today, so fewer buses about. I'll be keeping an eye on the ones that are. Happy Boxing Day.",
+    'Holiday timetable today. Fewer buses out, and fewer excuses for the ones that are.',
   );
   assert.equal(JSON.parse(readFileSync(h.path, 'utf8'))['2026-12-26'], 'Boxing Day');
 
@@ -176,18 +190,31 @@ test('a greeting held back by the daily cap is not recorded, so it is tried agai
   assert.equal(log.filter(entry => entry.startsWith('post:')).length, 2);
 });
 
-test('the greetings match exact wording and omit any resumption date', () => {
-  assert.equal(
-    holidayMessage('Christmas Day'),
-    'The one day of the year with a flawless punctuality record: no buses. Merry Christmas from the Pi.',
-  );
-  assert.equal(
-    holidayMessage('Boxing Day'),
-    "Holiday timetable today, so fewer buses about. I'll be keeping an eye on the ones that are. Happy Boxing Day.",
-  );
+test('the greetings match exact wording, omit banned terms, fit Bluesky, and survive bot checks unchanged', () => {
+  const christmas = 'Every bus in Bristol is exactly where it should be today. In the depot. Merry Christmas.';
+  const boxing = 'Holiday timetable today. Fewer buses out, and fewer excuses for the ones that are.';
+  assert.equal(holidayMessage('Christmas Day'), christmas);
+  assert.equal(holidayMessage('Boxing Day'), boxing);
+
   for (const day of ['Christmas Day', 'Boxing Day']) {
-    assert.doesNotMatch(holidayMessage(day), /resumes|27th|tomorrow/i);
-    assert.ok(holidayMessage(day).length <= 300);
+    const message = holidayMessage(day);
+    assert.ok(message.length <= 300, `${day} exceeds 300 chars`);
+    assert.ok(Buffer.byteLength(message, 'utf8') <= 300);
+    assert.doesNotMatch(message, /\bpi\b/i);
+    assert.doesNotMatch(message, /raspberry/i);
+    assert.doesNotMatch(message, /resumes|27th|tomorrow/i);
+    assert.doesNotMatch(message, /happy boxing day/i);
+    assert.doesNotMatch(message, /\u2014/);
+    assert.doesNotMatch(message, /\p{Emoji_Presentation}|\p{Extended_Pictographic}/u);
+    assert.doesNotMatch(message, /#[\p{L}\p{N}_]+/u);
+
+    assert.equal(cleanEditorialPost(message), message);
+    assert.equal(emDashesToCommas(message), message);
+    assert.equal(containsSourceReference(message), false);
+    assert.deepEqual(jargonIssues(message), []);
+    assert.deepEqual(factualStoryIssues(message), []);
+    assert.deepEqual(openingIssues(message, []), []);
+    assert.equal(namesAnotherOperator(message), false);
   }
 });
 
@@ -203,8 +230,71 @@ test('an unwritable statePath still prevents repeat posts in the same process', 
   await schedule.tick(uk('2026-12-26T08:01'));
   assert.deepEqual(log, [
     'stop',
-    'post:The one day of the year with a flawless punctuality record: no buses. Merry Christmas from the Pi.',
+    'post:Every bus in Bristol is exactly where it should be today. In the depot. Merry Christmas.',
     'start',
-    "post:Holiday timetable today, so fewer buses about. I'll be keeping an eye on the ones that are. Happy Boxing Day.",
+    'post:Holiday timetable today. Fewer buses out, and fewer excuses for the ones that are.',
   ]);
+});
+
+test('holidayGreetingIssues rejects duplicate greetings only on 25 and 26 December', () => {
+  assert.ok(holidayGreetingIssues('Merry Christmas! The 42 was 4 min late.', uk('2026-12-25T09:15')).length > 0);
+  assert.ok(holidayGreetingIssues('Happy Boxing Day! The 42 was 4 min late.', uk('2026-12-26T09:15')).length > 0);
+  assert.ok(holidayGreetingIssues("Season's greetings from the 42.", uk('2026-12-26T15:00')).length > 0);
+  assert.ok(holidayGreetingIssues('Happy Holidays to the 42.', uk('2026-12-25T15:00')).length > 0);
+  assert.deepEqual(
+    holidayGreetingIssues('Holiday timetable on Boxing Day: the outbound 42 was four minutes late at Two Mile Hill.', uk('2026-12-26T09:15')),
+    [],
+  );
+  assert.deepEqual(holidayGreetingIssues('Merry Christmas! The 42 was late.', uk('2026-12-24T23:59')), []);
+  assert.deepEqual(holidayGreetingIssues('Happy Boxing Day! The 42 was late.', uk('2026-12-27T00:00')), []);
+});
+
+function writerFixture(event, responder) {
+  const ai = Object.create(AICommentary.prototype);
+  ai.appState = { recentPosts: [] };
+  ai.subjectHistory = { publishedCount: 1, history: [] };
+  ai.pendingPublications = new Map();
+  ai.aiConfig = { model: 'test', timeout: 75000 };
+  ai.thinkingLevels = { draft: { normal: 'LOW', editorial: 'MEDIUM' }, verifier: 'LOW' };
+  const calls = [];
+  ai.requestGeminiStructured = async (...args) => {
+    calls.push(args);
+    return responder(calls.length, ...args);
+  };
+  return { ai, calls, run: () => ai.callSingleWriterGemini({ event }, 0, null) };
+}
+
+test('single writer instructs against and repairs/blocks duplicate AI greetings on 25-26 December', async () => {
+  const boxingEvent = {
+    ...makeEvent(91),
+    line: '42',
+    direction: 'outbound',
+    lastStopName: 'Two Mile Hill',
+    timestamp: '2026-12-26T09:15:00Z',
+    delayMinutes: 8,
+    busDetails: { livery: { name: 'Olympia' } },
+  };
+  const out = post => JSON.stringify({ post, hook_used: false });
+  const pass = JSON.stringify({ verdict: 'PASS', reasons: [] });
+
+  const repaired = writerFixture(boxingEvent, n => [
+    out('Happy Boxing Day! The outbound 42 was eight minutes late at Two Mile Hill.'),
+    out('A quiet Boxing Day on the outbound 42: eight minutes late at Two Mile Hill.'),
+    pass,
+  ][n - 1]);
+  const res = await repaired.run();
+  assert.equal(res.text, 'A quiet Boxing Day on the outbound 42: eight minutes late at Two Mile Hill.');
+  assert.equal(repaired.calls.length, 3);
+  assert.match(repaired.calls[0][0], /already posts its own separate Boxing Day message today/);
+  assert.match(repaired.calls[1][0], /do not include a Boxing Day or festive greeting/);
+
+  const christmasEvent = { ...boxingEvent, timestamp: '2026-12-25T09:15:00Z' };
+  const blocked = writerFixture(christmasEvent, n => [
+    out('Merry Christmas! The outbound 42 was eight minutes late at Two Mile Hill.'),
+    out('Happy Christmas! The outbound 42 was still eight minutes late at Two Mile Hill.'),
+  ][n - 1]);
+  assert.equal(await blocked.run(), null);
+  assert.equal(blocked.calls.length, 2, 'verifier never runs when both drafts include greetings');
+  assert.equal(blocked.ai.pendingPublications.size, 0);
+  assert.match(blocked.calls[0][0], /already posts its own separate Christmas Day message today/);
 });

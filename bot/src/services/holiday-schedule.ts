@@ -26,8 +26,24 @@ export function greetingDay(now: DateTime): HolidayDay | null {
 /** No resumption date: when normal service returns isn't the same every year. */
 export function holidayMessage(day: HolidayDay): string {
     return day === 'Christmas Day'
-        ? 'The one day of the year with a flawless punctuality record: no buses. Merry Christmas from the Pi.'
-        : "Holiday timetable today, so fewer buses about. I'll be keeping an eye on the ones that are. Happy Boxing Day.";
+        ? 'Every bus in Bristol is exactly where it should be today. In the depot. Merry Christmas.'
+        : 'Holiday timetable today. Fewer buses out, and fewer excuses for the ones that are.';
+}
+
+const HOLIDAY_GREETING_PATTERN =
+    /\b(?:(?:merry|happy)\s+(?:christmas|xmas|boxing\s+day)|happy\s+holidays|(?:season['’]?s|festive|holiday)\s+greetings)\b/i;
+
+/**
+ * On days with a fixed bot holiday post (25-26 December UK time), reject
+ * AI-written holiday greetings so the bot does not publish a second one.
+ */
+export function holidayGreetingIssues(post: string, now: DateTime): string[] {
+    if (!DateTime.isDateTime(now) || !now.isValid) return [];
+    const day = greetingDay(now);
+    if (!day) return [];
+    return HOLIDAY_GREETING_PATTERN.test(post)
+        ? [`do not include a ${day} or festive greeting; the bot posts its own fixed holiday message separately`]
+        : [];
 }
 
 export interface HolidayHooks {
