@@ -169,3 +169,23 @@ test('drafts do not consume a subject; confirmation records the chosen subject',
   ai.recordPublished('Unpublished','at://test/1');
   assert.equal(ai.getSubjectHistory().history[0].kind,'livery');
 });
+
+test('depot subject uses DEPOT_STORY_MIN_KM (default 8 km) instead of a hardcoded 15 km floor', () => {
+  const saved = process.env.DEPOT_STORY_MIN_KM;
+  try {
+    delete process.env.DEPOT_STORY_MIN_KM;
+    const tenKm = { ...event, depotContext: { ...event.depotContext, distanceKm: 10 } };
+    assert.equal(availableSubjects(tenKm).some(s => s.kind === 'depot'), true);
+
+    process.env.DEPOT_STORY_MIN_KM = '25';
+    assert.equal(availableSubjects(event).some(s => s.kind === 'depot'), false);
+    const twentySixKm = { ...event, depotContext: { ...event.depotContext, distanceKm: 26 } };
+    assert.equal(availableSubjects(twentySixKm).some(s => s.kind === 'depot'), true);
+
+    process.env.DEPOT_STORY_MIN_KM = 'invalid';
+    assert.equal(availableSubjects(tenKm).some(s => s.kind === 'depot'), true);
+  } finally {
+    if (saved === undefined) delete process.env.DEPOT_STORY_MIN_KM;
+    else process.env.DEPOT_STORY_MIN_KM = saved;
+  }
+});

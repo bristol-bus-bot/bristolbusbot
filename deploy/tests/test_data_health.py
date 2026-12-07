@@ -307,3 +307,26 @@ def test_out_of_area_timetable_stops_do_not_need_weca_locality_data(tmp_path):
     assert report["status"] == "clean"
     assert report["stops"]["timetable"] == 1
     assert report["stops"]["missing"] == 0
+
+
+def test_load_observed_uses_yyyymmdd_service_date_cutoff(tmp_path):
+    live, audit, _ = databases(tmp_path)
+    with sqlite3.connect(live) as connection:
+        connection.execute("DELETE FROM vehicles")
+    today = datetime.now(timezone.utc).date()
+    recent = (today - timedelta(days=2)).strftime("%Y%m%d")
+    boundary = (today - timedelta(days=14)).strftime("%Y%m%d")
+    just_outside = (today - timedelta(days=15)).strftime("%Y%m%d")
+    stale = (today - timedelta(days=40)).strftime("%Y%m%d")
+    with sqlite3.connect(audit) as connection:
+        connection.executemany(
+            "INSERT INTO timepoint_observations VALUES (?,?,?,?)", [
+                ("FBRI", "FBRI-RECENT", recent, "2026-01-01T10:00:00+00:00"),
+                ("FBRI", "FBRI-BOUNDARY", boundary, "2026-01-01T10:00:00+00:00"),
+                ("FBRI", "FBRI-JUST-OUTSIDE", just_outside, "2026-01-01T10:00:00+00:00"),
+                ("FBRI", "FBRI-STALE", stale, "2026-01-01T10:00:00+00:00"),
+            ])
+
+    observed = data_health.load_observed(live, audit, days=14)
+
+    assert observed == {("FBRI", "FBRI-RECENT"), ("FBRI", "FBRI-BOUNDARY")}
