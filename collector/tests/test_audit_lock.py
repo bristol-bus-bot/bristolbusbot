@@ -4,6 +4,7 @@ These use a real file-backed audit.db and a second connection that holds the
 write lock, the way the 07:00 audit rollup does.
 """
 import sqlite3
+import threading
 import time
 
 import pytest
@@ -121,6 +122,102 @@ def test_a_non_lock_database_error_is_not_swallowed(file_audit):
     with pytest.raises(sqlite3.Error):
         _write_audit(audit_conn, AuditBacklog(), [("obs", ("too", "short"))],
                      [], NOW.isoformat(), True, {}, LDN)
+    assert not audit_conn.in_transaction
+
+
+def _evidence_counters():
+    return {
+        "evidence_written": 0,
+        "evidence_dropped": 0,
+        "evidence_deduplicated": 0,
+        "evidence_scope_dropped": 0,
+        "evidence_quota_dropped": 0,
+        "evidence_errors": 0,
+    }
+
+
+def _valid_evidence():
+    return {
+        "service_date": "20260610",
+        "captured_at": NOW.isoformat(),
+        "recorded_at": NOW.isoformat(),
+        "operator": "FBRI",
+        "route": "75",
+        "vehicle_ref": "FBRI-100",
+        "journey_ref": "J-1",
+        "chosen_trip_id": "T-1",
+        "reasons": ["extreme_delay"],
+        "calculation_reasons": [],
+    }
+
+
+def test_evidence_only_batch_waits_for_concurrent_writer_instead_of_busy_snapshot(tmp_path, monkeypatch):
+    monkeypatch.setattr(audit_db, "BUSY_TIMEOUT_S", 1.0)
+    path = tmp_path / "audit.db"
+    audit_conn = audit_db.connect(str(path))
+    try:
+        locked = threading.Event()
+
+        def concurrent_writer():
+            other = sqlite3.connect(path, isolation_level=None)
+            try:
+                other.execute("BEGIN IMMEDIATE")
+                other.execute(
+                    "INSERT INTO poll_log (poll_at, ok) VALUES (?, ?)",
+                    ("2026-06-10T10:25:00+00:00", 1),
+                )
+                locked.set()
+                time.sleep(0.08)
+                other.execute("COMMIT")
+            finally:
+                other.close()
+
+        worker = threading.Thread(target=concurrent_writer)
+        worker.start()
+        assert locked.wait(timeout=2.0)
+
+        backlog = AuditBacklog()
+        counters = _evidence_counters()
+        written = _write_audit(
+            audit_conn, backlog, [], [_valid_evidence()],
+            NOW.isoformat(), True, counters, LDN,
+        )
+        worker.join(timeout=2.0)
+
+        assert written is True
+        assert not audit_conn.in_transaction
+        assert backlog.items == []
+        assert counters["evidence_written"] == 1
+        assert counters["evidence_errors"] == 0
+        assert audit_conn.execute("SELECT COUNT(*) FROM matching_evidence").fetchone()[0] == 1
+        assert audit_conn.execute("SELECT COUNT(*) FROM poll_log").fetchone()[0] == 2
+    finally:
+        audit_conn.close()
+
+
+def test_locked_audit_db_with_evidence_only_waits_busy_timeout_and_rolls_back(file_audit):
+    path, audit_conn = file_audit
+    backlog = AuditBacklog()
+    counters = _evidence_counters()
+    holder = _hold_lock(path)
+    try:
+        started = time.monotonic()
+        written = _write_audit(
+            audit_conn, backlog, [], [_valid_evidence()],
+            NOW.isoformat(), True, counters, LDN,
+        )
+        elapsed = time.monotonic() - started
+    finally:
+        holder.rollback()
+        holder.close()
+
+    assert written is False
+    assert elapsed >= SHORT_WAIT_S * 0.8
+    assert elapsed < SHORT_WAIT_S * 3
+    assert not audit_conn.in_transaction
+    assert counters["evidence_dropped"] == 1
+    assert counters["evidence_errors"] == 1
+    assert [item[0] for item in backlog.items] == ["poll"]
 
 
 def test_fetch_has_no_retries_and_a_split_timeout():

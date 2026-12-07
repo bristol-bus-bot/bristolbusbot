@@ -13,6 +13,15 @@ import { latestStoryEvents, observationIssue } from './story-brief.js';
 import { observationPost, reservePost } from './posting-fallback.js';
 import { selectStory, type PublishedStory } from './story-selection.js';
 
+export const BASE_POSTING_INTERVAL_MS = 20 * 60 * 1000;
+export const REDUCED_POSTING_INTERVAL_MS = 30 * 60 * 1000;
+
+export function postingIntervalMs(now: DateTime, aiModel: string): number {
+    return now.setZone(TARGET_TIMEZONE).year >= 2027 && aiModel === 'gemini-3.6-flash'
+        ? REDUCED_POSTING_INTERVAL_MS
+        : BASE_POSTING_INTERVAL_MS;
+}
+
 /**
  * Handle Bluesky publishing and optional platform integrations.
  */
@@ -22,7 +31,13 @@ export class SocialMediaManager {
     private databaseManager: DatabaseManager | null = null;
     private aiCommentary: AICommentary | null = null;
     private bluesky: BlueskyClient;
-    private postingInterval: NodeJS.Timeout | null = null;
+    private postingTimeout: NodeJS.Timeout | null = null;
+    private postingActive = false;
+    private lastPostingIntervalMs: number | null = null;
+    private readonly aiModel: string;
+    private readonly now: () => DateTime;
+    private readonly scheduleTimer: (fn: () => void, ms: number) => NodeJS.Timeout;
+    private readonly cancelTimer: (handle: NodeJS.Timeout) => void;
     private currentFallbackReason?: string;
     private followerInterval: NodeJS.Timeout | null = null;
     private processingStory = false;
@@ -47,9 +62,22 @@ export class SocialMediaManager {
         this.publicationValidator = validate;
     }
 
-    constructor(socialConfig: AppConfig['social'], appState: ApplicationState) {
+    constructor(
+        socialConfig: AppConfig['social'],
+        appState: ApplicationState,
+        options: {
+            aiModel?: string;
+            now?: () => DateTime;
+            scheduleTimer?: (fn: () => void, ms: number) => NodeJS.Timeout;
+            cancelTimer?: (handle: NodeJS.Timeout) => void;
+        } = {}
+    ) {
         this.socialConfig = socialConfig;
         this.appState = appState;
+        this.aiModel = options.aiModel ?? 'gemini-3.6-flash';
+        this.now = options.now ?? (() => DateTime.now());
+        this.scheduleTimer = options.scheduleTimer ?? ((fn: () => void, ms: number) => setTimeout(fn, ms));
+        this.cancelTimer = options.cancelTimer ?? ((handle: NodeJS.Timeout) => clearTimeout(handle));
 
         this.bluesky = new BlueskyClient({
             handle: this.socialConfig.handle || '',
@@ -519,7 +547,8 @@ export class SocialMediaManager {
                 handle: this.socialConfig.handle ? `${this.socialConfig.handle.substring(0, 10)}...` : 'NOT_SET',
                 testMode: this.socialConfig.testMode,
                 dailyLimit: this.socialConfig.dailyLimit,
-                postLimit: this.socialConfig.postLimit
+                postLimit: this.socialConfig.postLimit,
+                postingIntervalMinutes: Math.round(postingIntervalMs(this.now(), this.aiModel) / 60000)
             },
             dailyStats: this.getDailyStats(),
             agent: {
@@ -531,28 +560,32 @@ export class SocialMediaManager {
     
     /**
      * Start the periodic posting service: processes the event collector
-     * every 20 minutes.
+     * every 20 minutes (or 30 minutes from 2027 on gemini-3.6-flash).
      */
     startPeriodicPosting(): void {
-        // Prevent multiple posting intervals.
-        if (this.postingInterval || this.followerInterval) {
+        // Prevent multiple posting timers.
+        if (this.postingActive || this.postingTimeout || this.followerInterval) {
             logger.warn('Periodic posting already started, clearing old intervals first');
             this.clearIntervals();
         }
 
-        logger.info('Starting periodic posting service (20-minute intervals)');
+        const initialIntervalMs = postingIntervalMs(this.now(), this.aiModel);
+        const initialIntervalMinutes = Math.round(initialIntervalMs / 60000);
+        this.postingActive = true;
+        this.lastPostingIntervalMs = initialIntervalMs;
+
+        logger.info(`Starting periodic posting service (${initialIntervalMinutes}-minute intervals)`, {
+            postingIntervalMinutes: initialIntervalMinutes,
+            aiModel: this.aiModel
+        });
 
         // Initial posting check (fire and forget with error handling)
         this.processEventCollector().catch(error => {
             logger.error('Error in initial processEventCollector call', { error: error.message });
         });
 
-        // Set up 20-minute interval and STORE the ID
-        this.postingInterval = setInterval(() => {
-            this.processEventCollector().catch(error => {
-                logger.error('Error in periodic processEventCollector call', { error: error.message });
-            });
-        }, 20 * 60 * 1000); // 20 minutes
+        // Self-rescheduling timer so the 2027 interval switch takes effect without a restart.
+        this.scheduleNextPost(initialIntervalMs);
 
         // Fetch follower counts on startup and then hourly
         this.updateFollowerCounts().catch(error => {
@@ -567,19 +600,47 @@ export class SocialMediaManager {
         }, 60 * 60 * 1000); // 1 hour
 
         logger.info('Periodic posting service started successfully', {
-            postingIntervalActive: !!this.postingInterval,
+            postingIntervalActive: this.postingActive && !!this.postingTimeout,
+            postingIntervalMinutes: initialIntervalMinutes,
             followerIntervalActive: !!this.followerInterval
         });
     }
 
+    private scheduleNextPost(precomputedDelayMs?: number): void {
+        if (!this.postingActive) return;
+
+        const delayMs = precomputedDelayMs ?? postingIntervalMs(this.now(), this.aiModel);
+        if (this.lastPostingIntervalMs !== null && this.lastPostingIntervalMs !== delayMs) {
+            const previousMinutes = Math.round(this.lastPostingIntervalMs / 60000);
+            const nextMinutes = Math.round(delayMs / 60000);
+            logger.info(`Posting interval changed from ${previousMinutes} to ${nextMinutes} minutes`, {
+                previousMinutes,
+                postingIntervalMinutes: nextMinutes,
+                aiModel: this.aiModel
+            });
+        }
+        this.lastPostingIntervalMs = delayMs;
+
+        this.postingTimeout = this.scheduleTimer(() => {
+            this.postingTimeout = null;
+            if (!this.postingActive) return;
+            this.scheduleNextPost();
+            this.processEventCollector().catch(error => {
+                logger.error('Error in periodic processEventCollector call', { error: error.message });
+            });
+        }, delayMs);
+    }
+
     /**
-     * Clear all intervals
+     * Clear all intervals and pending timers
      */
     private clearIntervals(): void {
-        if (this.postingInterval) {
-            clearInterval(this.postingInterval);
-            this.postingInterval = null;
-            logger.info('Cleared posting interval');
+        this.postingActive = false;
+        this.lastPostingIntervalMs = null;
+        if (this.postingTimeout) {
+            this.cancelTimer(this.postingTimeout);
+            this.postingTimeout = null;
+            logger.info('Cleared posting timeout');
         }
         if (this.followerInterval) {
             clearInterval(this.followerInterval);
@@ -598,7 +659,10 @@ public async processEventCollector(): Promise<void> {
     let publishing = false;
     try {
         this.appState.resetDailyCounters();
-        if (this.hasReachedDailyLimit()) return;
+        if (this.hasReachedDailyLimit()) {
+            this.appState.getAndClearBusEvents();
+            return;
+        }
         const collected = this.appState.getAndClearBusEvents();
         let snapshots: BusEvent[] = [];
         try { snapshots = this.storyProvider?.() || []; }
