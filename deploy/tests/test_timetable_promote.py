@@ -477,3 +477,38 @@ def test_interrupted_post_replace_transaction_is_finished_safely(
         assert result["recovered_interrupted_transaction"] is True
         assert live.read_bytes() == candidate.read_bytes()
     assert services.restarts[:3] == ["collector", "site", "bot"]
+
+
+def test_promoter_run_validates_once_without_double_validating_in_promote(
+        tmp_path, monkeypatch):
+    import timetable_control
+    import timetable_promote
+
+    promoter, _, candidate, live, _ = promotion_case(tmp_path)
+    original_validate = timetable_control.validate
+    stage_calls = []
+    control_calls = []
+
+    def record_stage(path, **kwargs):
+        stage_calls.append((Path(path).name, kwargs))
+        return original_validate(path, **kwargs)
+
+    def record_control(path, **kwargs):
+        control_calls.append((Path(path).name, kwargs))
+        return original_validate(path, **kwargs)
+
+    monkeypatch.setattr(timetable_promote, "validate", record_stage)
+    monkeypatch.setattr(timetable_control, "validate", record_control)
+
+    result = promoter.run(attended(candidate))
+
+    assert result["outcome"] == "accepted"
+    assert stage_calls == [(
+        ".timetable.db.upload",
+        {
+            "minimum_service_days": promoter.config.minimum_service_days,
+            "require_stop_routes": True,
+        },
+    )]
+    assert control_calls == []
+    assert live.read_bytes() == candidate.read_bytes()
