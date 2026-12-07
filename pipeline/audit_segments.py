@@ -21,10 +21,10 @@ import statistics
 from collections import defaultdict
 from datetime import datetime
 
-from audit_operators import SHOW_OPERATORS
 import route_split
 import segment_analysis
 import stop_places
+from audit_operators import SHOW_OPERATORS
 
 MIN_JOURNEYS = 30
 TIGHT_S = 120
@@ -99,6 +99,8 @@ def rollup_day(conn, timetable, date_str, *, commit=True):
     split = route_split.for_connection(conn)
     groups = defaultdict(list)
     for p in pairs:
+        if p["operator"] not in SHOW_OPERATORS:
+            continue
         # Stored under the public label ("4 Bath"); the timetable still knows
         # the route by its plain number, which the termini lookup needs.
         label = split.route(p["operator"], p["route"], p.get("trip_id"), p.get("stop_code"))
@@ -188,13 +190,15 @@ def classify(key, s, stats, meta, weeks):
 
 def build(conn, window, pooled_label, public_route):
     """Reviewed stretches per public label: {label: {"routes": {...}, "worst": [...]}}."""
-    if not window:
+    if not window or not SHOW_OPERATORS:
         return {}
     placeholders = ",".join("?" for _ in window)
+    op_ph = ",".join("?" for _ in SHOW_OPERATORS)
     try:
         rows = conn.execute(
-            f"SELECT * FROM daily_segment_changes WHERE service_date IN ({placeholders})",
-            window).fetchall()
+            f"SELECT * FROM daily_segment_changes"
+            f" WHERE service_date IN ({placeholders}) AND operator IN ({op_ph})",
+            [*window, *SHOW_OPERATORS]).fetchall()
     except Exception:
         return {}
     stats, meta, weeks = _pool(rows, window)
