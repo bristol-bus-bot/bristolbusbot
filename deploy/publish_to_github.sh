@@ -111,12 +111,24 @@ if [ -n "$(git status --porcelain -- "${CHANGED_PATHS[@]}")" ]; then
     echo "Published."
     RESULT="nightly publish OK"
 else
-    echo "No change, nothing to push."
-    RESULT="ran OK, no data change"
+    UNPUSHED="$(git rev-list --count origin/main..HEAD)"
+    if [ "$UNPUSHED" -gt 0 ]; then
+        git push origin main
+        echo "Published."
+        RESULT="nightly publish OK"
+    else
+        echo "No change, nothing to push."
+        RESULT="ran OK, no data change"
+    fi
 fi
 
 # Promotion happens last.  The live site therefore never exposes a pending
 # integration snapshot whose corresponding audit-site push failed.
+UNPUSHED="$(git rev-list --count origin/main..HEAD)"
+if [ "$UNPUSHED" -ne 0 ]; then
+    echo "Refusing promotion: $UNPUSHED unpushed commit(s) remain on local main." >&2
+fi
+[ "$UNPUSHED" -eq 0 ]
 cd "$AUDIT_DIR"
 "$PY" audit_promote.py \
     --input "$PENDING_INTEGRATION" --output "$PUBLISHED_INTEGRATION"

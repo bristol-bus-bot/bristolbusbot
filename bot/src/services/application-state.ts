@@ -25,7 +25,6 @@ export class ApplicationState {
 
     // Event collection and daily counters
     public busEventCollector: BusEvent[] = [];
-    public lastSummaryPostTimestamp: number = 0;
     public postsTodayCount: number = 0;
     public lastResetDate: string;
     public aiCallsToday: number = 0;
@@ -372,30 +371,6 @@ export class ApplicationState {
 
             logger.info('[STATE_CHANGE] All daily counters reset to 0');
         }
-    }
-    
-    /**
-     * Update the last summary post timestamp.
-     */
-    public updateSummaryTimestamp(): void {
-        this.lastSummaryPostTimestamp = Date.now();
-        logger.debug('Summary timestamp updated', {
-            timestamp: new Date(this.lastSummaryPostTimestamp).toISOString()
-        });
-    }
-    
-    /**
-     * Check whether the summary interval has elapsed.
-     */
-    public shouldPostSummary(summaryInterval: number): boolean {
-        const now = Date.now();
-        
-        if (this.lastSummaryPostTimestamp === 0) {
-            this.lastSummaryPostTimestamp = now;
-            return false;
-        }
-        
-        return (now - this.lastSummaryPostTimestamp) >= summaryInterval;
     }
     
     /**

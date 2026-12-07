@@ -256,7 +256,7 @@ def build_snapshot(date_str):
 def main():
     if not os.path.exists(TIMETABLE_DB):
         print(f"ERROR: timetable.db not found at {TIMETABLE_DB}")
-        return
+        return 1
 
     if len(sys.argv) > 1:
         date_str = sys.argv[1].strip()
@@ -264,7 +264,7 @@ def main():
             datetime.strptime(date_str, "%Y%m%d")
         except ValueError:
             print(f"ERROR: date must be YYYYMMDD, got '{date_str}'")
-            return
+            return 1
     else:
         date_str = datetime.now(TARGET_TZ).strftime("%Y%m%d")
 
@@ -283,7 +283,8 @@ def main():
         )
         print("  by operator:", ", ".join(f"{o}:{c}" for o, c in cur.fetchall()))
         conn.close()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
