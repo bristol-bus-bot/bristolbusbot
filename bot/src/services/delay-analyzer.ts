@@ -93,7 +93,7 @@ export class DelayAnalyzer {
   }
 
   updateDelayHistory(delayRecord: BusEvent): DelayHistory {
-    const routeKey = `${delayRecord.line}_${delayRecord.direction}`;
+    const routeKey = `${delayRecord.operatorRef || ''}_${delayRecord.line}_${delayRecord.direction}`;
     const currentTime = DateTime.now().setZone(TARGET_TIMEZONE);
     const previousHistory = this.appState.getDelayHistory(routeKey);
 

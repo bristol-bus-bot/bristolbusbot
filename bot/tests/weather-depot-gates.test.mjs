@@ -36,7 +36,9 @@ test('fleet garage names reach their reviewed yard or garage town, and the thres
  assert.equal(depotGeography(bath,{stop_code:'stop',lat:51.38,lon:-2.36}),undefined);
  // About 10 km from Lawrence Hill now qualifies; under 8 km does not.
  const lh={lastStopCode:'stop',busDetails:{garage:{name:'Lawrence Hill'}}};
- assert.ok(depotGeography(lh,{stop_code:'stop',lat:51.5390,lon:-2.6370}));
+ const lhTenKm=depotGeography(lh,{stop_code:'stop',lat:51.5390,lon:-2.6370});
+ assert.ok(lhTenKm);
+ assert.equal(availableSubjects({...lh,depotContext:lhTenKm}).some(s=>s.kind==='depot'),true);
  assert.equal(depotGeography(lh,{stop_code:'stop',lat:51.4800,lon:-2.6000}),undefined);
  // A Stagecoach West bus from Gloucester in Bristol: town-level, said so in scope.
  const glos={lastStopCode:'stop',operatorRef:'SCGL',busDetails:{garage:{name:'Gloucester'}}};
