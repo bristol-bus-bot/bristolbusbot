@@ -212,10 +212,9 @@ def vehicle_profile(slug: str):
     fleet = current_app.extensions["bbb_fleet"]
     details = fleet.details(profile["vehicle_ref"], profile["operator"])
     cfg = current_app.config["BBB"]
-    active = next((bus for bus in buses_svc.active_buses(
-        db.live(), fleet, stale_seconds=cfg.stale_vehicle_seconds, gtfs_conn=db.gtfs())
-        if bus["vehicleRef"] == profile["vehicle_ref"]
-        and bus["operatorRef"] == profile["operator"]), None)
+    active = buses_svc.active_bus(
+        db.live(), fleet, profile["operator"], profile["vehicle_ref"],
+        stale_seconds=cfg.stale_vehicle_seconds, gtfs_conn=db.gtfs())
     public_code = details.get("fleetNumber") or profile["vehicle_ref"].split("-")[-1]
     from ..services import record_words
     profile_view = {**profile, "delay_plot": _delay_plot(profile),

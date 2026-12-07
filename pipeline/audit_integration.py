@@ -105,7 +105,9 @@ def _completed_dates(cur: sqlite3.Cursor, through_date: str) -> list[str]:
            ORDER BY service_date""",
         (through_date,),
     ).fetchall()
-    return [row[0] for row in rows]
+    dates = [row[0] for row in rows]
+    excluded = publication_exclusions(cur.connection, dates)
+    return [d for d in dates if d not in excluded]
 
 
 def _headline(cur: sqlite3.Cursor, start_date: str,
