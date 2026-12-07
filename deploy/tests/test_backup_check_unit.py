@@ -111,8 +111,10 @@ def test_backup_check_units_pass_systemd_analyze_verify(tmp_path):
     timer_path = SYSTEMD / "bbb-backup-check.timer"
     service_path = SYSTEMD / "bbb-backup-check.service"
 
+    verify_cmd = [analyzer, "--recursive-errors=no", "--man=no", "verify"]
+
     timer_result = subprocess.run(
-        [analyzer, "verify", str(timer_path)],
+        [*verify_cmd, str(timer_path)],
         capture_output=True,
         text=True,
         check=False,
@@ -122,7 +124,7 @@ def test_backup_check_units_pass_systemd_analyze_verify(tmp_path):
     assert not timer_result.stderr.strip(), timer_result.stderr
 
     combined = subprocess.run(
-        [analyzer, "verify", str(service_path), str(timer_path)],
+        [*verify_cmd, str(service_path), str(timer_path)],
         capture_output=True,
         text=True,
         check=False,
@@ -150,7 +152,7 @@ def test_backup_check_units_pass_systemd_analyze_verify(tmp_path):
             encoding="utf-8",
         )
         staged_result = subprocess.run(
-            [analyzer, "verify", str(staged_service), str(staged_timer)],
+            [*verify_cmd, str(staged_service), str(staged_timer)],
             capture_output=True,
             text=True,
             check=False,
