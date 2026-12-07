@@ -667,11 +667,12 @@ export class AICommentary {
         corrections: string[],
         subject?: SubjectChoice,
     ): string {
-        const prompt = buildStoryPrompt(context.event, currentTime.toISO() || '', hook, recentPosts, corrections, context.weatherContext, subject);
+        const nowIso = currentTime.toISO() || '';
+        const prompt = buildStoryPrompt(context.event, nowIso, hook, recentPosts, corrections, context.weatherContext, subject);
         const eventTime = DateTime.fromISO(context.event.timestamp);
-        const current = DateTime.isDateTime(currentTime)
+        const current = DateTime.isDateTime(currentTime as unknown)
             ? currentTime
-            : DateTime.fromISO(currentTime?.toISO?.() || '');
+            : DateTime.fromISO(nowIso);
         const holiday = (eventTime.isValid ? greetingDay(eventTime) : null)
             ?? (current.isValid ? greetingDay(current) : null);
         if (!holiday) return prompt;
