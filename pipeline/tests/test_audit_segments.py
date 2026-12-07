@@ -38,15 +38,16 @@ def database(tmp_path):
     return audit, tt
 
 
-def journey(audit, tt, day, trip, delays, times=("08:00", "08:07", "08:15")):
-    tt.execute("INSERT INTO trips VALUES (?, 'R1', 0)", (trip,))
+def journey(audit, tt, day, trip, delays, times=("08:00", "08:07", "08:15"),
+            operator="FBRI", route="1", route_id="R1"):
+    tt.execute("INSERT INTO trips VALUES (?, ?, 0)", (trip, route_id))
     for seq, (code, hhmm, delay) in enumerate(zip("ABC", times, delays), 1):
         tt.execute("INSERT INTO stop_times VALUES (?,?,?,1)", (trip, seq, code))
         if delay is None:
             continue
         audit.execute(
             "INSERT INTO timepoint_observations VALUES (?,?,?,?,?,?,?,?,?,0)",
-            (day, "FBRI", "1", trip, seq, code,
+            (day, operator, route, trip, seq, code,
              f"{day[:4]}-{day[4:6]}-{day[6:]} {hhmm}:00+01:00", delay, 20))
 
 
@@ -110,6 +111,49 @@ def test_rollup_day_replaces_rows(tmp_path):
     assert audit_segments.rollup_day(audit, tt, "20261005") == 2
     rows = audit.execute("SELECT from_stop, to_stop, to_terminus, changes_json FROM daily_segment_changes ORDER BY from_stop").fetchall()
     assert [tuple(r) for r in rows] == [("A", "B", 0, "[60]"), ("B", "C", 1, "[60]")]
+
+
+def test_rollup_day_excludes_unaudited_operators(tmp_path):
+    audit, tt = database(tmp_path)
+    tt.execute("INSERT INTO agency VALUES ('OP_SDVN', 'SDVN')")
+    tt.execute("INSERT INTO routes VALUES ('R_FAL', 'OP_SDVN', 'FAL')")
+    weekdays = [d for d in WINDOW if d not in {"20261003", "20261004", "20261010", "20261011",
+                                                "20261017", "20261018", "20261024", "20261025"}]
+    for i, day in enumerate(weekdays):
+        for n in range(2):
+            journey(audit, tt, day, f"T{i}-{n}", (0, 420, 420))
+            journey(audit, tt, day, f"S{i}-{n}", (0, 420, 420),
+                    operator="SDVN", route="FAL", route_id="R_FAL")
+    out = roll(tmp_path, audit, tt, weekdays)
+    ops = {r[0] for r in audit.execute("SELECT DISTINCT operator FROM daily_segment_changes")}
+    assert ops == {"FBRI"}
+    assert "SDVN" not in out
+    assert "FAL SDVN" not in out["ALL"]["routes"]
+    assert list(out["ALL"]["routes"]) == ["1"]
+
+
+def test_build_excludes_preexisting_unaudited_rows(tmp_path):
+    audit, tt = database(tmp_path)
+    weekdays = [d for d in WINDOW if d not in {"20261003", "20261004", "20261010", "20261011",
+                                                "20261017", "20261018", "20261024", "20261025"}]
+    for i, day in enumerate(weekdays):
+        for n in range(2):
+            journey(audit, tt, day, f"T{i}-{n}", (0, 420, 420))
+    audit.commit(); tt.commit()
+    for day in weekdays:
+        audit_segments.rollup_day(audit, tt, day)
+        for operator, route in (("SDVN", "FAL"), ("NATX", "040")):
+            audit.execute(
+                "INSERT INTO daily_segment_changes VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                (day, operator, route, 0, "A", "B", "Temple Meads", "The Centre",
+                 "am_peak", 0, 420, 0, "[420,420]"))
+    audit.commit()
+    out = audit_segments.build(audit, WINDOW, "ALL", public_route)
+    assert "SDVN" not in out
+    assert "NATX" not in out
+    assert "FAL SDVN" not in out["ALL"]["routes"]
+    assert list(out["ALL"]["routes"]) == ["1"]
+    assert [w["route"] for w in out["ALL"]["worst"]] == ["1"]
 
 
 def test_missing_segments_table_returns_empty_but_unexpected_errors_propagate():

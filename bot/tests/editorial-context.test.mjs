@@ -220,6 +220,50 @@ test('a month-long occasion can be used at most once per day', () => {
 });
 
 
+test('a multi-day occasion resets its daily use count on a new day', () => {
+  const occasions = [{
+    id: 'september-campaign',
+    label: 'September campaign',
+    prompt_hint: 'A restrained reference.',
+    requirements: REQUIREMENTS,
+    schedule: { kind: 'date_range', start: '2026-09-01', end: '2026-09-30' },
+    probability: 1,
+    max_uses_per_day: 2,
+    source: SOURCE,
+  }];
+  const fixture = makeStore(documentWith({ occasions }));
+  const day1 = DateTime.fromISO('2026-09-05T09:00:00', { zone: 'Europe/London' });
+
+  const d1First = fixture.store.select(day1, []);
+  assert.equal(d1First?.id, 'september-campaign');
+  fixture.store.recordPost(d1First, day1);
+  fixture.store.recordPost(null, day1.plus({ minutes: 30 }));
+
+  const d1Second = fixture.store.select(day1.plus({ hours: 1 }), []);
+  assert.equal(d1Second?.id, 'september-campaign');
+  fixture.store.recordPost(d1Second, day1.plus({ hours: 1 }));
+  fixture.store.recordPost(null, day1.plus({ hours: 2 }));
+  assert.equal(fixture.store.select(day1.plus({ hours: 3 }), []), null);
+
+  const day2 = day1.plus({ days: 1 });
+  const d2First = fixture.store.select(day2, []);
+  assert.equal(d2First?.id, 'september-campaign');
+  fixture.store.recordPost(d2First, day2);
+  const usageAfterDay2First = JSON.parse(readFileSync(fixture.usagePath, 'utf8')).items['september-campaign'];
+  assert.equal(usageAfterDay2First.uses, 1);
+  assert.equal(usageAfterDay2First.last_used_on, '2026-09-06');
+  fixture.store.recordPost(null, day2.plus({ minutes: 30 }));
+
+  const d2Second = fixture.store.select(day2.plus({ hours: 1 }), []);
+  assert.equal(d2Second?.id, 'september-campaign');
+  fixture.store.recordPost(d2Second, day2.plus({ hours: 1 }));
+  const usageAfterDay2Second = JSON.parse(readFileSync(fixture.usagePath, 'utf8')).items['september-campaign'];
+  assert.equal(usageAfterDay2Second.uses, 2);
+  fixture.store.recordPost(null, day2.plus({ hours: 2 }));
+  assert.equal(fixture.store.select(day2.plus({ hours: 3 }), []), null);
+});
+
+
 test('editorial requirements are mandatory, validated and exposed to commentary', () => {
   const fact = {
     id: 'approved-fact',
