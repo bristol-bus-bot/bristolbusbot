@@ -548,6 +548,21 @@ def timetable_days_failing(snapshot: dict, today: date) -> int | None:
 TIMETABLE_MAX_AGE_DAYS = 7
 
 
+def _timetable_verification_age(timetable: dict, accepted_at: object, today: date) -> int | None:
+    accepted_age = _days_since(accepted_at, today)
+    if accepted_age is None:
+        return None
+    ages = [accepted_age]
+    if timetable.get("status") == "healthy":
+        for section in (timetable, _dict(timetable.get("promotion"))):
+            attempt = _dict(section.get("last_attempt"))
+            if attempt.get("outcome") in {"accepted", "no_change"}:
+                attempt_age = _days_since(attempt.get("finished_at"), today)
+                if attempt_age is not None:
+                    ages.append(attempt_age)
+    return min(ages)
+
+
 def problems(snapshot: dict, today: date | None = None) -> list[str]:
     """Sentences for what is wrong today, each naming the thing and why."""
     today = today or datetime.now(timezone.utc).date()
@@ -569,9 +584,10 @@ def problems(snapshot: dict, today: date | None = None) -> list[str]:
                      f"the {_count(size.get('limit_bytes')) / MIB:.0f} MiB the Pi accepts; "
                      "the next update may be refused.")
     age = _days_since(accepted.get("accepted_at"), today)
-    if age is None:
+    verified_age = _timetable_verification_age(timetable, accepted.get("accepted_at"), today)
+    if age is None or verified_age is None:
         found.append("The timetable's last update date is unknown.")
-    elif age > TIMETABLE_MAX_AGE_DAYS:
+    elif verified_age > TIMETABLE_MAX_AGE_DAYS:
         found.append(f"The timetable was last updated {age} days ago "
                      f"({_day(accepted.get('accepted_at'))}), longer than the usual week.")
     anomalies = _dict(snapshot.get("collector_anomaly"))
@@ -613,8 +629,8 @@ def timetable_today_line(snapshot: dict, today: date) -> str | None:
         return ("A proposed timetable update was rejected. " + (what + " " if what else "")
                 + "The current timetable stays live and the Pi will retry at the next check.")
     when = _day(accepted.get("accepted_at"))
-    age = _days_since(accepted.get("accepted_at"), today)
-    if when is None or age is None or age > TIMETABLE_MAX_AGE_DAYS:
+    verified_age = _timetable_verification_age(timetable, accepted.get("accepted_at"), today)
+    if when is None or verified_age is None or verified_age > TIMETABLE_MAX_AGE_DAYS:
         return None    # reported as a problem instead
     if accepted.get("source") == "by_hand":
         return f"Timetable: current, put on by hand {when}."

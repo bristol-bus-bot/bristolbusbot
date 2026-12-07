@@ -569,3 +569,29 @@ def test_timetable_put_on_by_hand_is_named(monkeypatch, tmp_path):
         "accepted_at": "2026-11-24T01:19:10+00:00", "source": "by_hand"}
     line = status_digest.timetable_today_line(snapshot, date(2026, 11, 25))
     assert line == "Timetable: current, put on by hand 24 Nov."
+
+
+def test_healthy_no_change_verification_avoids_holiday_freeze_staleness_alert():
+    today = date(2027, 1, 2)
+    snapshot = quiet_snapshot()
+    snapshot["timetable_automation"].update({
+        "status": "healthy",
+        "last_accepted": {"accepted_at": "2026-12-22T05:10:00+00:00"},
+        "last_attempt": {"outcome": "no_change", "finished_at": "2027-01-02T05:05:00+00:00"},
+    })
+    assert status_digest.problems(snapshot, today) == []
+    assert status_digest.timetable_today_line(snapshot, today) == (
+        "Timetable: current, last updated 22 Dec."
+    )
+
+    # A stale no_change check or failed status must still report the problem.
+    stale = json.loads(json.dumps(snapshot))
+    stale["timetable_automation"]["last_attempt"]["finished_at"] = "2026-12-23T05:05:00+00:00"
+    assert any("last updated 11 days ago (22 Dec)" in line
+               for line in status_digest.problems(stale, today))
+
+    failed = json.loads(json.dumps(snapshot))
+    failed["timetable_automation"]["status"] = "failed"
+    assert any("last updated 11 days ago (22 Dec)" in line
+               for line in status_digest.problems(failed, today))
+
