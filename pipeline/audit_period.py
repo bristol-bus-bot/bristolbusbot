@@ -104,12 +104,62 @@ def _overall(cur, window, operator, valid, medians):
     }
 
 
+def _route_matches_withheld(route_label, op, raw_route, pooled, split):
+    """True when a daily_route_summary label belongs to (op, raw_route)."""
+    if not raw_route or not route_label:
+        return False
+    suffix = public_route(op, raw_route, True)[len(raw_route):] if pooled else ""
+    if suffix:
+        if not route_label.endswith(suffix):
+            return False
+        base = route_label[:-len(suffix)]
+    else:
+        base = route_label
+    if base == raw_route:
+        return True
+    areas = set(route_split.AREA_LABELS.values()) | set(
+        split.area_routes.get((op, raw_route), {}).values())
+    return any(base == f"{raw_route} {area}" for area in areas)
+
+
+def _match_withheld_reasons(route_label, withheld_items, pooled, split):
+    matched = [
+        reason
+        for op, raw_route, reasons in withheld_items
+        if _route_matches_withheld(route_label, op, raw_route, pooled, split)
+        for reason in reasons
+    ]
+    return list(dict.fromkeys(matched)) if matched else None
+
+
+def _withheld_route_labels(routes, withheld_items, pooled, split):
+    labels = set()
+    for op, raw_route, _ in withheld_items:
+        matched = [
+            route["route"] for route in routes
+            if _route_matches_withheld(route["route"], op, raw_route, pooled, split)
+        ]
+        if matched:
+            labels.update(matched)
+        elif (op, raw_route) in split.area_routes:
+            labels.update(
+                public_route(op, f"{raw_route} {area}", pooled)
+                for area in split.area_routes[(op, raw_route)].values()
+            )
+        else:
+            labels.add(public_route(op, raw_route, pooled))
+    return sorted(labels)
+
+
 def _routes(cur, window, operator, valid, medians):
     pooled = operator == NETWORK_LABEL
+    split = route_split.for_connection(cur.connection)
     withheld_by_day = {
-        day: {public_route(op, route or None, pooled): reasons
-              for (op, route), reasons in withheld_routes(cur.connection, day).items()
-              if pooled or op == operator}
+        day: [
+            (op, route, reasons)
+            for (op, route), reasons in withheld_routes(cur.connection, day).items()
+            if route and (pooled or op == operator)
+        ]
         for day in window}
     acc = defaultdict(lambda: defaultdict(float))
     ran_days = defaultdict(set)
@@ -126,7 +176,8 @@ def _routes(cur, window, operator, valid, medians):
             a[column] += int(r[column] or 0)
         if r["mean_delay_s"] is not None:
             a["mean_weighted"] += r["mean_delay_s"] * int(r["readings_in_gate"] or 0)
-        reasons = withheld_by_day[r["service_date"]].get(r["route"])
+        reasons = _match_withheld_reasons(
+            r["route"], withheld_by_day[r["service_date"]], pooled, split)
         if reasons:
             a["withheld_days"] += 1
             withheld_reasons[r["route"]] = reasons
@@ -248,19 +299,32 @@ def _fleet(cur, window, operator):
     for r in rows:
         m = models.setdefault(r["model"], {
             "model": r["model"], "electric": bool(r["electric"]), "fuel": r["fuel"],
-            "vehicles": 0, "readings_in_gate": 0, "on_time": 0, "routes": set(), "_ran": set()})
+            "vehicles": 0, "readings_in_gate": 0, "on_time": 0, "routes": defaultdict(int), "_ran": set()})
         if int(r["readings_in_gate"] or 0) > 0:
             m["_ran"].add(r["service_date"])
         m["vehicles"] = max(m["vehicles"], int(r["vehicles"] or 0))
         m["readings_in_gate"] += int(r["readings_in_gate"] or 0)
         m["on_time"] += int(r["on_time"] or 0)
         try:
-            m["routes"].update(json.loads(r["routes_json"]) if r["routes_json"] else [])
+            parsed_routes = json.loads(r["routes_json"]) if r["routes_json"] else []
         except (ValueError, TypeError):
-            pass
+            parsed_routes = []
+        if isinstance(parsed_routes, list):
+            for item in parsed_routes:
+                if (isinstance(item, (list, tuple)) and len(item) >= 2
+                        and isinstance(item[0], str)
+                        and isinstance(item[1], (int, float))
+                        and not isinstance(item[1], bool)):
+                    m["routes"][item[0]] += int(item[1])
+                elif isinstance(item, str):
+                    m["routes"][item] += 1
     fleet = []
     for m in models.values():
-        fleet.append({**m, "routes": sorted(m["routes"], key=str), "_ran": sorted(m["_ran"]),
+        top_routes = [
+            list(pair)
+            for pair in sorted(m["routes"].items(), key=lambda kv: (-kv[1], str(kv[0])))[:8]
+        ]
+        fleet.append({**m, "routes": top_routes, "_ran": sorted(m["_ran"]),
                       "on_time_pct": _pct(m["on_time"], m["readings_in_gate"]),
                       "median_delay_s": None})
     fleet.sort(key=lambda m: -m["readings_in_gate"])

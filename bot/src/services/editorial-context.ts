@@ -675,11 +675,12 @@ export class EditorialContextStore {
         this.usage.last_post_was_special = selection !== null;
         if (selection) {
             const usedAt = now.toUTC().toISO();
-            const usedOn = now.toISODate();
+            const usedOn = now.setZone(OCCASION_ZONE).toISODate();
             if (usedAt && usedOn) {
                 const previous = this.usage.items[selection.id];
+                const resetDaily = selection.kind === 'occasion' && previous?.last_used_on !== usedOn;
                 this.usage.items[selection.id] = {
-                    uses: (previous?.uses || 0) + 1,
+                    uses: (resetDaily ? 0 : previous?.uses || 0) + 1,
                     last_used_at: usedAt,
                     last_used_on: usedOn,
                 };

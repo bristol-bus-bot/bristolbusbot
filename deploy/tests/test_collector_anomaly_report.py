@@ -151,3 +151,88 @@ def test_previous_week_period_is_reported_separately(tmp_path):
     assert metrics["same_period_previous_week"]["match_rate"] == 0.5
     assert metrics["recent_half"]["match_rate"] == 0.8
     assert metrics["recent_minus_same_period_previous_week"]["stale"] == -3
+
+
+def test_queries_use_indexed_range_scans_and_handle_post_midnight_london_dates(
+        tmp_path, monkeypatch):
+    from collector.audit_db import SCHEMA
+
+    audit_path = tmp_path / "audit.db"
+    timetable_path = tmp_path / "timetable.db"
+    audit = sqlite3.connect(audit_path)
+    audit.executescript(SCHEMA)
+
+    # Window: 2026-08-09 00:30 UTC (01:30 BST) .. 2026-08-11 00:30 UTC (01:30 BST).
+    # A post-midnight trip on service_date 20260808 at 2026-08-09 01:45 BST
+    # (00:45 UTC) falls inside the window and must be retained by the 2-day
+    # service_date margin, while stale 20260701 data must be ignored.
+    window_end = datetime(2026, 8, 11, 0, 30, tzinfo=timezone.utc)
+    audit.executemany(
+        """INSERT INTO timepoint_observations
+               (service_date, operator, route, trip_id, stop_sequence,
+                stop_code, scheduled_local, observed_delay_s, gps_distance_m,
+                recorded_at, vehicle_ref, is_origin)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+        [
+            ("20260701", "FBRI", "1", "stale-trip", 1, "A", "12:00:00",
+             70 * 60, 20, "2026-07-01T12:00:00+00:00", "vehicle-stale", 0),
+            ("20260808", "FBRI", "1", "post-midnight-trip", 1, "A", "25:45:00",
+             65 * 60, 20, "2026-08-09T01:45:00+01:00", "vehicle-night", 0),
+        ],
+    )
+    audit.executemany(
+        """INSERT INTO poll_log
+               (poll_at, ok, vehicles_total, candidates, matched,
+                obs_written, dropped_insane, stale)
+           VALUES (?,?,?,?,?,?,?,?)""",
+        [
+            ("2026-07-01T12:00:00+00:00", 1, 10, 10, 1, 1, 0, 0),
+            ("2026-08-03T12:00:00Z", 1, 10, 10, 5, 5, 0, 2),
+            ("2026-08-10T13:00:00+01:00", 1, 10, 10, 8, 8, 0, 1),
+        ],
+    )
+    audit.commit()
+    audit.close()
+
+    timetable = sqlite3.connect(timetable_path)
+    timetable.execute(
+        "CREATE TABLE stops (stop_code TEXT, stop_lat REAL, stop_lon REAL)")
+    timetable.execute("INSERT INTO stops VALUES ('A', 51.4545, -2.5879)")
+    timetable.commit()
+    timetable.close()
+
+    traced_sql: list[str] = []
+    real_open = report.open_read_only
+
+    def tracing_open(path):
+        connection = real_open(path)
+        if path == audit_path:
+            connection.set_trace_callback(traced_sql.append)
+        return connection
+
+    monkeypatch.setattr(report, "open_read_only", tracing_open)
+
+    result = report.generate_report(audit_path, timetable_path, now=window_end)
+
+    assert result["coverage"]["observations"] == 1
+    assert result["coverage"]["polls"] == 1
+    assert result["detectors"]["extreme_delays"]["count"] == 1
+    assert result["detectors"]["extreme_delays"]["evidence"][0][
+        "service_date"] == "20260808"
+    assert result["poll_metrics"]["same_period_previous_week"]["match_rate"] == 0.5
+    assert result["poll_metrics"]["full_window"]["match_rate"] == 0.8
+
+    obs_sql = next(
+        sql for sql in traced_sql if "FROM timepoint_observations" in sql)
+    poll_sql = next(sql for sql in traced_sql if "FROM poll_log" in sql)
+    with real_open(audit_path) as check:
+        obs_plan = [row[3] for row in check.execute(
+            f"EXPLAIN QUERY PLAN {obs_sql}")]
+        poll_plan = [row[3] for row in check.execute(
+            f"EXPLAIN QUERY PLAN {poll_sql}")]
+
+    assert any("SEARCH timepoint_observations" in step for step in obs_plan), obs_plan
+    assert not any("SCAN timepoint_observations" in step for step in obs_plan), obs_plan
+    assert any("SEARCH poll_log" in step for step in poll_plan), poll_plan
+    assert not any("SCAN poll_log" in step for step in poll_plan), poll_plan
+

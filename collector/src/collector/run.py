@@ -16,6 +16,7 @@ import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
+from xml.parsers.expat import ExpatError
 from zoneinfo import ZoneInfo
 
 import requests
@@ -96,6 +97,8 @@ def _write_audit(audit_conn, backlog: AuditBacklog, ops: list[tuple],
     """
     held = backlog.items
     try:
+        if not audit_conn.in_transaction:
+            audit_conn.execute("BEGIN IMMEDIATE")
         cur = audit_conn.cursor()
         for item in held + ops:
             _apply_audit_op(cur, audit_conn, item, target_tz)
@@ -104,11 +107,12 @@ def _write_audit(audit_conn, backlog: AuditBacklog, ops: list[tuple],
         audit_db.log_poll(audit_conn, poll_at_iso, ok, counters)
         audit_conn.commit()
     except sqlite3.OperationalError as exc:
+        # Close the transaction now; a stale read view or open lock would make
+        # later writes on this connection fail or hold the lock across polls.
+        if audit_conn.in_transaction:
+            audit_conn.rollback()
         if not _is_busy(exc):
             raise
-        # Close the implicit transaction now; a stale read view would make
-        # later writes on this connection fail at once without waiting.
-        audit_conn.rollback()
         # Matching evidence is a debugging sample: drop it rather than hold it.
         counters["evidence_dropped"] += len(evidence)
         counters["evidence_errors"] += len(evidence)
@@ -118,6 +122,10 @@ def _write_audit(audit_conn, backlog: AuditBacklog, ops: list[tuple],
             "audit.db busy (%s): holding %s writes for the next poll", exc,
             len(backlog.items))
         return False
+    except Exception:
+        if audit_conn.in_transaction:
+            audit_conn.rollback()
+        raise
     if held:
         logger.info("audit.db: wrote %s held writes", len(held))
     backlog.items = []
@@ -360,6 +368,21 @@ def fetch_sx(session: requests.Session, cfg: Config) -> bytes | None:
         return None
 
 
+def _parse_siri_xml(xml, feed_name: str) -> dict | None:
+    """Parse a SIRI feed body, returning None on malformed or non-SIRI replies."""
+    if xml is None:
+        return None
+    try:
+        doc = xmltodict.parse(xml)
+    except (ExpatError, ValueError, TypeError, xmltodict.ParsingInterrupted) as exc:
+        logger.warning("%s XML parse failed: %s", feed_name, exc)
+        return None
+    if not isinstance(doc, dict) or ("Siri" not in doc and "siri:Siri" not in doc):
+        logger.warning("%s response missing Siri root element", feed_name)
+        return None
+    return doc
+
+
 def vm_cycle(fetch, tt_cur, live_conn, audit_conn, boundary: BoundaryFilter,
              cfg: Config, target_tz, now_utc: datetime | None = None,
              clock_trips: ClockChangeTrips | None = None,
@@ -383,14 +406,15 @@ def vm_cycle(fetch, tt_cur, live_conn, audit_conn, boundary: BoundaryFilter,
                 "evidence_scope_dropped": 0,
                 "evidence_quota_dropped": 0, "evidence_errors": 0}
 
-    if xml is None:
+    doc = _parse_siri_xml(xml, "SIRI-VM")
+    if doc is None:
         live_db.record_poll(live_conn, "siri_vm", ok=False)
         live_conn.commit()
         written = _write_audit(audit_conn, backlog, [], [], poll_at.isoformat(),
                                False, counters, target_tz)
         return {"ok": False, "audit_written": written, **counters}
 
-    acts = activities_from_xmltodict(xmltodict.parse(xml))
+    acts = activities_from_xmltodict(doc)
     counters["vehicles_total"] = len(acts)
     now_utc = now_utc or datetime.now(timezone.utc)
     now_local = now_utc.astimezone(target_tz)
@@ -544,12 +568,12 @@ def vm_cycle(fetch, tt_cur, live_conn, audit_conn, boundary: BoundaryFilter,
 
 def sx_cycle(fetch, live_conn, boundary: BoundaryFilter, observed_nocs: set) -> dict:
     """One SIRI-SX poll: upsert in-scope situations, close the vanished."""
-    xml = fetch()
-    if xml is None:
+    doc = _parse_siri_xml(fetch(), "SIRI-SX")
+    if doc is None:
         live_db.record_poll(live_conn, "siri_sx", ok=False)
         live_conn.commit()
         return {"ok": False}
-    sits = parse_situations(xmltodict.parse(xml))
+    sits = parse_situations(doc)
     kept = [s for s in sits if in_scope(s, boundary.contains, observed_nocs)]
     now = datetime.now(timezone.utc).isoformat()
     seen = set()
