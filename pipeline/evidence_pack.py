@@ -50,6 +50,14 @@ MEASUREMENT_BREAKS = (
         "the early-July collector transition has incomplete deployment chronology",
     ),
     (date(2026, 8, 16), "the scheduled timetable population changed; this is not a like-for-like route performance comparison"),
+    (
+        date(2026, 8, 22),
+        "early arrivals at the final stop are treated as on time, preventing like-for-like comparison across earlier days",
+    ),
+    (
+        date(2026, 11, 25),
+        "timetabled waits, set-down-only stops and single-trip matching rules changed; this is not a like-for-like performance comparison",
+    ),
 )
 
 
