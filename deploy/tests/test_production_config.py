@@ -18,7 +18,7 @@ def write_env(root: Path, component: str, extra: dict[str, str] | None = None) -
             "BBB_SOCIAL_ALLOWED_USER_ID": "U12345678",
         })
         (root / "social-slack.token").write_text(
-            "xoxb-test-token-123456789\n", encoding="utf-8")
+            "xoxb-test-token-123456789\n", encoding="utf-8")  # scan-secrets: allow (dummy)
     values.update(extra or {})
     (root / f"{component}.env").write_text(
         "\n".join(f"{key}={value}" for key, value in values.items()), encoding="utf-8")
