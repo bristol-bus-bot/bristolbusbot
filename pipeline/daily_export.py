@@ -29,6 +29,7 @@ import gzip
 import json
 import os
 import re
+import shlex
 import shutil
 import sqlite3
 import subprocess
@@ -465,7 +466,7 @@ class GitStore:
                     "GIT_COMMITTER_EMAIL": "pi@bristolbusbot.invalid"}
         if key:
             self.env["GIT_SSH_COMMAND"] = (
-                f"ssh -i {key} -o IdentitiesOnly=yes -o BatchMode=yes "
+                f"ssh -i {shlex.quote(str(key))} -o IdentitiesOnly=yes -o BatchMode=yes "
                 "-o StrictHostKeyChecking=yes -o UpdateHostKeys=no")
 
     def git(self, *args: str, cwd: Path | None = None, timeout: int = 300) -> str:

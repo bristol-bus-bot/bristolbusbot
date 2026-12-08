@@ -536,7 +536,8 @@ class TimetablePromoter:
             save_live_baseline(
                 self.config.monitoring_root, self.config.live_root / "timetable.db",
                 candidate.validation,
-                lambda path: shutil.copyfile(candidate.summary, path))
+                lambda path: shutil.copyfile(candidate.summary, path),
+                gid=self.gid)
         except OSError:
             pass
 

@@ -999,3 +999,104 @@ def test_collector_health_skips_slow_audit_db_quick_check():
     assert "bbb-verify-collector-state" in command
     assert "--max-poll-age 180" in command
     assert "--skip-audit-check" in command
+
+
+def test_deploy_timetable_checks_schedule_runs_low_priority_and_reports_polls(
+        monkeypatch, tmp_path):
+    source = tmp_path / "timetable.db"
+    source.write_bytes(b"timetable")
+    ensure_calls = []
+    reports = []
+    healthy_checks = []
+
+    class Pi(FakeRemote):
+        def run(self, command, check=True, timeout=None):
+            super().run(command, check=check, timeout=timeout)
+            if command.startswith("date -u"):
+                return "2026-11-20T00:05:55+00:00" + NL
+            return ""
+
+    remote = Pi()
+    monkeypatch.setattr(push, "validate_local_timetable", lambda _path: None)
+    monkeypatch.setattr(
+        push, "ensure_no_scheduled_heavy_job",
+        lambda _remote: ensure_calls.append(len(remote.commands)))
+    monkeypatch.setattr(
+        push, "wait_healthy",
+        lambda _remote, component: healthy_checks.append(component) or True)
+    monkeypatch.setattr(
+        push, "report_collector_polls",
+        lambda _remote, since: reports.append((len(remote.commands), since)) or True)
+
+    push.deploy_timetable(remote, source)
+
+    assert ensure_calls == [0]
+    date_index = next(i for i, c in enumerate(remote.commands) if c.startswith("date -u"))
+    validate_index = next(i for i, c in enumerate(remote.commands) if "bbb-validate-config pipeline" in c)
+    upload_index = next(i for i, c in enumerate(remote.commands) if c.startswith("UPLOAD "))
+    assert date_index < validate_index < upload_index
+
+    expected_prefix = (
+        f"/usr/bin/flock -w 1800 -E 75 {push.HEAVY_LOCK} "
+        "/usr/bin/ionice -c 3 /usr/bin/nice -n 19 /bin/sh -c "
+    )
+    heavy = [c for c in remote.commands if c.startswith("/usr/bin/flock")]
+    assert len(heavy) == 2
+    for command in heavy:
+        assert command.startswith(expected_prefix)
+        assert remote.timeouts[command] == push.HEAVY_COMMAND_TIMEOUT_SECONDS == 3600
+    assert any("sha256sum" in c for c in heavy)
+    promote_cmd = push.low_priority("sudo -n /usr/local/sbin/bbb-deploy-control timetable-promote")
+    assert promote_cmd in remote.commands
+    assert remote.timeouts[promote_cmd] == push.HEAVY_COMMAND_TIMEOUT_SECONDS
+
+    restarts = [c for c in remote.commands if "bbb-deploy-control restart " in c]
+    assert len(restarts) == 3
+    assert all(not c.startswith("/usr/bin/flock") for c in restarts)
+    assert healthy_checks == ["collector", "site", "bot"]
+    assert reports == [(len(remote.commands), "2026-11-20T00:05:55+00:00")]
+
+
+def test_deploy_timetable_refuses_before_uploading_when_heavy_job_is_due(
+        monkeypatch, tmp_path):
+    source = tmp_path / "timetable.db"
+    source.write_bytes(b"timetable")
+    monkeypatch.setattr(push, "validate_local_timetable", lambda _path: None)
+
+    class Busy(FakeRemote):
+        def run(self, command, check=True, timeout=None):
+            self.commands.append(command)
+            if command.startswith("date +%s%6N"):
+                due = 1_795_000_000_000_000 + 10 * 60_000_000
+                return ("1795000000000000" + NL + "----" + NL + json.dumps(
+                    [{"activates": "bbb-backup.service", "next": due}]) + NL + "----" + NL)
+            return ""
+
+    remote = Busy()
+    with pytest.raises(RuntimeError, match="deploy not started.*bbb-backup.service is due in 10 minutes"):
+        push.deploy_timetable(remote, source)
+    assert not any(command.startswith("UPLOAD") for command in remote.commands)
+    assert not any("bbb-validate-config" in command for command in remote.commands)
+    assert not any("timetable-promote" in command for command in remote.commands)
+
+
+def test_deploy_timetable_rollback_runs_at_low_priority_with_room_to_finish(
+        monkeypatch, tmp_path):
+    source = tmp_path / "timetable.db"
+    source.write_bytes(b"timetable")
+    notifications = []
+    health = iter((True, False, True, True, True))
+
+    remote = FakeRemote()
+    monkeypatch.setattr(push, "validate_local_timetable", lambda _path: None)
+    monkeypatch.setattr(push, "ensure_no_scheduled_heavy_job", lambda _remote: None)
+    monkeypatch.setattr(push, "wait_healthy", lambda *_args: next(health))
+    monkeypatch.setattr(push, "notify", lambda _remote, message: notifications.append(message))
+
+    with pytest.raises(RuntimeError, match="site rejected the new timetable"):
+        push.deploy_timetable(remote, source)
+
+    rollback_cmd = push.low_priority("sudo -n /usr/local/sbin/bbb-deploy-control timetable-rollback")
+    assert rollback_cmd in remote.commands
+    assert remote.timeouts[rollback_cmd] == push.HEAVY_COMMAND_TIMEOUT_SECONDS
+    assert notifications == [":warning: BristolBusBot timetable rejected; previous database restored"]
