@@ -5,6 +5,7 @@ import { weatherDescription } from './weather-description.js';
 import { BUS_MODEL_BLURBS } from './bus-model-commentary.js';
 import { LIVERY_FACTS } from './livery-facts.js';
 import { depotFact } from './depot-facts.js';
+import { depotStoryMinKm } from './depot-geography.js';
 import { TimetableFit } from './timetable-fit.js';
 
 /** The bus itself: each aspect gets its own prompt and only its own facts. */
@@ -208,8 +209,9 @@ export function availableSubjects(event: BusEvent, weather?: string | null, hook
     choices.push(...vehicleSubjects(event));
     const depot = event.busDetails?.garage?.name?.trim();
     const geography = event.depotContext;
+    const minKm = depotStoryMinKm();
     if (depot && !event.lowConfidence && geography?.name === depot && geography.sourceStopCode === event.lastStopCode
-        && Number.isFinite(geography.distanceKm) && geography.distanceKm >= 15) {
+        && Number.isFinite(geography.distanceKm) && geography.distanceKm >= minKm) {
         const fact = depotFact(event.operatorRef, depot, event.timestamp);
         choices.push({ kind: 'depot', key: `depot:${depot.toLowerCase()}`,
             context: { depot: { name: depot, distanceFromReportedStopKm: geography.distanceKm, scope: geography.scope,

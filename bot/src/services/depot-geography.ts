@@ -65,6 +65,11 @@ const garageTowns: Record<string, { place: string; latitude: number; longitude: 
   "NWPT:Newport Bus": { place: "Newport", latitude: 51.5842, longitude: -2.9977 },
 };
 
+export function depotStoryMinKm(): number {
+    const threshold = Number(process.env.DEPOT_STORY_MIN_KM?.trim() || 8);
+    return Number.isFinite(threshold) && threshold >= 5 && threshold <= 200 ? threshold : 8;
+}
+
 export function depotGeography(event: BusEvent, stop?: {stop_code: string; lat: number; lon: number}): BusEvent['depotContext'] {
     const threshold = Number(process.env.DEPOT_STORY_MIN_KM || 8);
     if (event.lowConfidence || !stop || stop.stop_code !== event.lastStopCode

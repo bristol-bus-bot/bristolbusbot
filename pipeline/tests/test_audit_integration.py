@@ -223,7 +223,7 @@ def test_vehicle_profile_includes_only_posts_with_exact_operator_identity(tmp_pa
 
 def test_rare_detector_fails_closed_without_56_prior_completed_days():
     conn = database()
-    completed = dates_ending(date(2026, 7, 17), 56)
+    completed = dates_ending(date(2026, 10, 18), 56)
     add_completed(conn, completed)
     conn.commit()
 
@@ -236,7 +236,7 @@ def test_rare_detector_fails_closed_without_56_prior_completed_days():
 
 def test_rare_detector_retains_evidence_and_applies_cooldown():
     conn = database()
-    completed = dates_ending(date(2026, 7, 17), 57)
+    completed = dates_ending(date(2026, 10, 18), 57)
     add_completed(conn, completed)
     prior, candidate = completed[:-1], completed[-1]
 
@@ -257,7 +257,7 @@ def test_rare_detector_retains_evidence_and_applies_cooldown():
 
     payload = integration.build_payload(
         conn, candidate,
-        now=datetime(2026, 7, 18, tzinfo=timezone.utc),
+        now=datetime(2026, 10, 19, tzinfo=timezone.utc),
     )
 
     rare = payload["rare_workings"]
@@ -372,7 +372,7 @@ def test_one_scan_gives_the_same_working_days_as_four():
 def _visitor_case(*, usual_days=20, shared=0, moved=1, pair_once=False):
     """V1 usually works 75; route X has its own regular buses."""
     conn = database()
-    completed = dates_ending(date(2026, 7, 17), 57)
+    completed = dates_ending(date(2026, 10, 18), 57)
     add_completed(conn, completed)
     prior, candidate = completed[:-1], completed[-1]
     for day_index, day in enumerate(prior[:20]):          # 20 days in service
@@ -395,7 +395,7 @@ def _visitor_case(*, usual_days=20, shared=0, moved=1, pair_once=False):
     for point in range(3):
         add_observation(conn, candidate, "FBRI-V1", "X", 7000 + point, stop=f"X-{point}")
     conn.commit()
-    payload = integration.build_payload(conn, candidate, now=datetime(2026, 7, 18, tzinfo=timezone.utc))
+    payload = integration.build_payload(conn, candidate, now=datetime(2026, 10, 19, tzinfo=timezone.utc))
     return {e["vehicle_ref"]: e["evidence"] for e in payload["rare_workings"]["events"]}
 
 
@@ -414,3 +414,271 @@ def test_visitor_needs_routes_that_share_no_pool_a_real_usual_route_and_no_group
     moved = _visitor_case(moved=3)
     assert moved["FBRI-V1"]["moved_together"] == 3
     assert moved["FBRI-V1"]["visitor"] is False                            # reallocation
+
+
+def _add_summary_day(conn: sqlite3.Connection, service_date: str,
+                     readings: int, *, mismatch: bool = False) -> None:
+    conn.execute(
+        "INSERT INTO daily_overall_summary VALUES (?,?,?,?,?,?,?,?)",
+        (service_date, "FBRI", readings, readings, readings, 0, 0, 0),
+    )
+    all_readings = readings + 1 if mismatch else readings
+    conn.execute(
+        "INSERT INTO daily_overall_summary VALUES (?,?,?,?,?,?,?,?)",
+        (service_date, "ALL", all_readings, all_readings, readings,
+         0, 1 if mismatch else 0, 0),
+    )
+
+
+def _consistency_database() -> sqlite3.Connection:
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        """CREATE TABLE daily_overall_summary (
+               service_date TEXT NOT NULL,
+               operator TEXT NOT NULL,
+               readings_in_gate INTEGER,
+               readings_total INTEGER,
+               on_time INTEGER,
+               early INTEGER,
+               late INTEGER,
+               excluded_distance INTEGER
+           )"""
+    )
+    conn.execute(
+        """CREATE TABLE timepoint_observations (
+               service_date TEXT NOT NULL,
+               operator TEXT NOT NULL,
+               route TEXT,
+               trip_id TEXT NOT NULL,
+               stop_sequence INTEGER NOT NULL,
+               stop_code TEXT,
+               observed_delay_s INTEGER,
+               gps_distance_m INTEGER,
+               vehicle_ref TEXT,
+               is_origin INTEGER NOT NULL DEFAULT 0,
+               scheduled_local TEXT
+           )"""
+    )
+    return conn
+
+
+def test_excluded_days_never_leak_into_vehicle_profiles():
+    conn = _consistency_database()
+    for day in ("20260714", "20260716"):
+        _add_summary_day(conn, day, 15)
+        for number in range(15):
+            add_observation(conn, day, "FBRI-100", "75", number)
+    for excluded_day in ("20260715", "20260717"):
+        _add_summary_day(conn, excluded_day, 15, mismatch=True)
+        for number in range(15):
+            add_observation(conn, excluded_day, "FBRI-100", "75", number)
+    for number in range(15):
+        add_observation(conn, "20260714", "FBRI-EXCLUDED", "76", 100 + number)
+        add_observation(conn, "20260715", "FBRI-EXCLUDED", "76", 100 + number)
+    conn.commit()
+
+    payload = integration.build_payload(
+        conn, "20260717",
+        now=datetime(2026, 7, 18, tzinfo=timezone.utc),
+    )
+
+    assert payload["headline"]["through_date"] == "20260716"
+    assert [p["vehicle_ref"] for p in payload["profiles"]] == ["FBRI-100"]
+    profile = payload["profiles"][0]
+    assert profile["observed_days"] == 2
+    assert profile["readings"] == 30
+    assert profile["through_date"] == "20260716"
+    assert [day["service_date"] for day in profile["routes"][0]["days"]] == [
+        "20260716", "20260714",
+    ]
+
+
+def test_excluded_days_never_enter_rare_workings_baseline_or_candidates():
+    # Manual cutover exclusion (20260701) cannot fill the 56-day baseline.
+    conn = _consistency_database()
+    prior_valid = dates_ending(date(2026, 8, 25), 55)
+    candidate = "20260826"
+    for day in ["20260701", *prior_valid, candidate]:
+        _add_summary_day(conn, day, 10)
+    for day_index, day in enumerate(["20260701", *prior_valid[:19]]):
+        add_observation(conn, day, "FBRI-V1", "75", day_index)
+    for day_index, day in enumerate(prior_valid[:10]):
+        add_observation(conn, day, f"FBRI-OTHER-{day_index}", "X", 100 + day_index)
+    for point in range(3):
+        add_observation(conn, candidate, "FBRI-V1", "X", 300 + point, stop=f"X-{point}")
+    conn.commit()
+
+    payload = integration.build_payload(
+        conn, candidate,
+        now=datetime(2026, 8, 27, tzinfo=timezone.utc),
+    )
+    assert payload["rare_workings"]["status"] == "insufficient_baseline"
+    assert payload["rare_workings"]["baseline_days"] == 55
+    assert payload["rare_workings"]["events"] == []
+    conn.close()
+
+    # An inconsistent day at the end is excluded and never evaluated as candidate_date.
+    conn = _consistency_database()
+    prior = dates_ending(date(2026, 8, 25), 56)
+    valid_latest = "20260826"
+    excluded_day = "20260827"
+    for day in [*prior, valid_latest]:
+        _add_summary_day(conn, day, 10)
+    _add_summary_day(conn, excluded_day, 10, mismatch=True)
+    for day_index, day in enumerate(prior[:20]):
+        add_observation(conn, day, "FBRI-V1", "75", day_index)
+    for day_index, day in enumerate(prior[:10]):
+        add_observation(conn, day, f"FBRI-OTHER-{day_index}", "X", 100 + day_index)
+    for point in range(3):
+        add_observation(conn, excluded_day, "FBRI-V1", "X", 300 + point, stop=f"X-{point}")
+    conn.commit()
+
+    payload = integration.build_payload(
+        conn, excluded_day,
+        now=datetime(2026, 8, 28, tzinfo=timezone.utc),
+    )
+    assert payload["rare_workings"]["candidate_date"] == valid_latest
+    assert payload["rare_workings"]["events"] == []
+    assert conn.execute("SELECT COUNT(*) FROM rare_working_evidence").fetchone()[0] == 0
+    conn.close()
+
+
+def _add_expected_trip(conn: sqlite3.Connection, service_date: str,
+                       trip_id: str, route: str, route_id: str,
+                       first_stop: str, operator: str = "FBRI") -> None:
+    conn.execute(
+        "INSERT INTO expected_trips VALUES (?,?,?,?,?,?)",
+        (service_date, operator, route, trip_id, route_id, first_stop),
+    )
+
+
+def _add_trip_observation(conn: sqlite3.Connection, service_date: str,
+                          vehicle: str, route: str, trip_id: str,
+                          number: int, stop: str, *, delay: int = 0,
+                          hour: int = 8, operator: str = "FBRI") -> None:
+    scheduled = (f"{service_date[:4]}-{service_date[4:6]}-{service_date[6:]} "
+                 f"{hour:02d}:00:00+01:00")
+    conn.execute(
+        "INSERT INTO timepoint_observations VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        (service_date, operator, route, trip_id, number, stop, delay, 25,
+         vehicle, 0, scheduled),
+    )
+
+
+def _split_database() -> sqlite3.Connection:
+    conn = database()
+    conn.execute(
+        """CREATE TABLE expected_trips (
+               service_date TEXT NOT NULL,
+               operator TEXT NOT NULL,
+               route TEXT,
+               trip_id TEXT NOT NULL,
+               route_id TEXT,
+               first_stop_code TEXT
+           )"""
+    )
+    return conn
+
+
+def test_town_split_routes_keep_fair_comparison_per_town(monkeypatch):
+    conn = _split_database()
+    days = ["20261020", "20261021"]
+    add_completed(conn, days)
+    geo = {
+        "bath1": {"area": "Bath and North East Somerset", "ward": "Westmoreland"},
+        "bris1": {"area": "Bristol", "ward": "Central"},
+    }
+    for day in days:
+        for tag, vehicle, route_id, stop, delay in (
+            ("BATH-A", "FBRI-BATH-A", "R-BATH", "bath1", 0),
+            ("BATH-B", "FBRI-BATH-B", "R-BATH", "bath1", 0),
+            ("BRIS-A", "FBRI-BRIS-A", "R-BRIS", "bris1", 600),
+            ("BRIS-B", "FBRI-BRIS-B", "R-BRIS", "bris1", 600),
+        ):
+            trip_id = f"{day}-{tag}"
+            _add_expected_trip(conn, day, trip_id, "4", route_id, stop)
+            for number in range(15):
+                _add_trip_observation(
+                    conn, day, vehicle, "4", trip_id, number, stop,
+                    delay=delay, hour=8,
+                )
+    conn.commit()
+
+    monkeypatch.setattr(integration.route_split, "load_geo_index", lambda: geo)
+    integration.route_split._cache.clear()
+    payload = integration.build_payload(
+        conn, "20261021", now=datetime(2026, 10, 22, tzinfo=timezone.utc),
+    )
+    by_ref = {p["vehicle_ref"]: p for p in payload["profiles"]}
+
+    bath = by_ref["FBRI-BATH-A"]
+    assert bath["routes"][0]["route"] == "4 Bath"
+    assert bath["routes"][0]["comparison"] == {
+        "others_on_time_pct": 100.0, "compared_readings": 30,
+    }
+    assert bath["comparison"] == {
+        "others_on_time_pct": 100.0, "compared_readings": 30,
+    }
+
+    bris = by_ref["FBRI-BRIS-A"]
+    assert bris["routes"][0]["route"] == "4 Bristol"
+    assert bris["routes"][0]["comparison"] == {
+        "others_on_time_pct": 0.0, "compared_readings": 30,
+    }
+    assert bris["comparison"] == {
+        "others_on_time_pct": 0.0, "compared_readings": 30,
+    }
+
+
+def test_town_split_routes_stay_separate_in_rare_workings(monkeypatch):
+    conn = _split_database()
+    completed = dates_ending(date(2026, 10, 18), 57)
+    add_completed(conn, completed)
+    prior, candidate = completed[:-1], completed[-1]
+    geo = {
+        "bath1": {"area": "Bath and North East Somerset", "ward": "Westmoreland"},
+        "bris1": {"area": "Bristol", "ward": "Central"},
+        "bris2": {"area": "Bristol", "ward": "Clifton"},
+        "bris3": {"area": "Bristol", "ward": "Redland"},
+    }
+    for day in prior[:20]:
+        trip_id = f"{day}-BATH-VIS"
+        _add_expected_trip(conn, day, trip_id, "4", "R-BATH", "bath1")
+        _add_trip_observation(conn, day, "FBRI-BATH-VIS", "4", trip_id, 1, "bath1")
+    for day in prior[:10]:
+        for bus in range(10):
+            bath_trip = f"{day}-BATH-REG-{bus}"
+            _add_expected_trip(conn, day, bath_trip, "4", "R-BATH", "bath1")
+            _add_trip_observation(
+                conn, day, f"FBRI-B-REG-{bus}", "4", bath_trip, 1, "bath1",
+            )
+            bris_trip = f"{day}-BRIS-REG-{bus}"
+            _add_expected_trip(conn, day, bris_trip, "4", "R-BRIS", "bris1")
+            _add_trip_observation(
+                conn, day, f"FBRI-R-REG-{bus}", "4", bris_trip, 1, "bris1",
+            )
+    visit_trip = f"{candidate}-BRIS-VIS"
+    _add_expected_trip(conn, candidate, visit_trip, "4", "R-BRIS", "bris1")
+    for point, stop in enumerate(("bris1", "bris2", "bris3")):
+        _add_trip_observation(
+            conn, candidate, "FBRI-BATH-VIS", "4", visit_trip, point, stop,
+        )
+    conn.commit()
+
+    monkeypatch.setattr(integration.route_split, "load_geo_index", lambda: geo)
+    integration.route_split._cache.clear()
+    payload = integration.build_payload(
+        conn, candidate, now=datetime(2026, 10, 19, tzinfo=timezone.utc),
+    )
+
+    events = payload["rare_workings"]["events"]
+    assert len(events) == 1
+    event = events[0]
+    assert event["vehicle_ref"] == "FBRI-BATH-VIS"
+    assert event["route"] == "4 Bristol"
+    assert event["evidence"]["usual_route"] == "4 Bath"
+    assert event["evidence"]["usual_route_days"] == 20
+    assert event["evidence"]["route_days"] == 10
+    assert event["evidence"]["pair_days"] == 0
+    assert event["evidence"]["shared_regulars_pct"] == 0.0
+    assert event["evidence"]["visitor"] is True

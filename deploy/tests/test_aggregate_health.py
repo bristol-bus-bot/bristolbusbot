@@ -286,6 +286,256 @@ def test_locality_age_is_event_driven_but_must_follow_latest_timetable(
     assert issues == ["job:locality-automation"]
 
 
+def test_in_progress_fleet_automation_stays_pending_and_dead_running_job_fails(
+        tmp_path, monkeypatch):
+    state = tmp_path / "monitoring"
+    jobs = state / "jobs"
+    jobs.mkdir(parents=True)
+    marker = tmp_path / "fleet-refresh-enabled"
+    marker.write_text("enabled=now\n", encoding="utf-8")
+    now = datetime.now(timezone.utc)
+    boot = now - timedelta(hours=2)
+    old_ok = (now - timedelta(days=2)).isoformat()
+    pre_boot = (boot - timedelta(minutes=5)).isoformat()
+    post_boot = (now - timedelta(minutes=2)).isoformat()
+
+    promotion = state / "enrichment-fleet-promotion.json"
+    promotion.write_text(json.dumps({
+        "outcome": "accepted", "finished_at": old_ok,
+        "candidate": {"sha256": "a" * 64},
+    }), encoding="utf-8")
+    shadow = state / "fleet-shadow.json"
+    shadow.write_text(json.dumps({
+        "candidate": {"sha256": "b" * 64, "summary": {"records": 2746}},
+        "live": {"sha256": "a" * 64, "summary": {"records": 2605}},
+        "difference": {"added": 1, "removed": 0, "changed": 0},
+    }), encoding="utf-8")
+
+    monkeypatch.setattr(aggregate_health, "STATE", state)
+    monkeypatch.setattr(aggregate_health, "FLEET_REFRESH_MARKER", marker)
+    monkeypatch.setattr(aggregate_health, "FLEET_PROMOTION_STATE", promotion)
+    monkeypatch.setattr(aggregate_health, "FLEET_SHADOW_REPORT", shadow)
+    monkeypatch.setattr(aggregate_health, "boot_started_at", lambda: boot)
+
+    unit_states = {
+        "bbb-fleet-refresh.service": "LoadState=loaded\nActiveState=activating\n",
+        "bbb-fleet-stage.service": "LoadState=loaded\nActiveState=activating\n",
+        "bbb-enrichment-promote@fleet.service": "LoadState=loaded\nActiveState=activating\n",
+    }
+
+    def fake_run(cmd, *args, **kwargs):
+        if cmd[:2] == ["systemctl", "show"]:
+            return SimpleNamespace(
+                returncode=0, stdout=unit_states.get(cmd[2], "LoadState=not-found\n"))
+        return SimpleNamespace(returncode=0, stdout="")
+
+    monkeypatch.setattr(aggregate_health.subprocess, "run", fake_run)
+
+    # First-ever run with fleet-refresh running and downstream jobs missing.
+    (jobs / "fleet-refresh.json").write_text(json.dumps({
+        "last_result": "running", "last_started_at": post_boot,
+    }), encoding="utf-8")
+    result, issues = aggregate_health.fleet_automation_check()
+    assert result["status"] == "pending"
+    assert result["phase"] == "refresh"
+    assert "running" in result["summary"]
+    assert issues == []
+
+    # Active fleet-stage running with mismatched candidate hash stays pending.
+    (jobs / "fleet-refresh.json").write_text(json.dumps({
+        "last_result": "success", "last_success_at": post_boot,
+        "last_finished_at": post_boot,
+    }), encoding="utf-8")
+    (jobs / "fleet-stage.json").write_text(json.dumps({
+        "last_result": "running", "last_started_at": post_boot,
+        "last_success_at": old_ok,
+    }), encoding="utf-8")
+    (jobs / "enrichment-promote-fleet.json").write_text(json.dumps({
+        "last_result": "success", "last_success_at": old_ok,
+        "last_finished_at": old_ok,
+    }), encoding="utf-8")
+    result, issues = aggregate_health.fleet_automation_check()
+    assert result["status"] == "pending"
+    assert result["phase"] == "stage"
+    assert issues == []
+
+    # Active enrichment-promote-fleet running stays pending.
+    (jobs / "fleet-stage.json").write_text(json.dumps({
+        "last_result": "success", "last_success_at": post_boot,
+        "last_finished_at": post_boot,
+    }), encoding="utf-8")
+    (jobs / "enrichment-promote-fleet.json").write_text(json.dumps({
+        "last_result": "running", "last_started_at": post_boot,
+        "last_success_at": old_ok,
+    }), encoding="utf-8")
+    result, issues = aggregate_health.fleet_automation_check()
+    assert result["status"] == "pending"
+    assert result["phase"] == "promotion"
+    assert issues == []
+
+    # Dead systemd unit while recorded as running must fail.
+    unit_states["bbb-enrichment-promote@fleet.service"] = (
+        "LoadState=loaded\nActiveState=inactive\n")
+    result, issues = aggregate_health.fleet_automation_check()
+    assert result["status"] == "failed"
+    assert issues == ["job:fleet-automation"]
+
+    # Pre-boot running job must still fail even if systemd reports activating.
+    unit_states["bbb-enrichment-promote@fleet.service"] = (
+        "LoadState=loaded\nActiveState=activating\n")
+    (jobs / "enrichment-promote-fleet.json").write_text(json.dumps({
+        "last_result": "running", "last_started_at": pre_boot,
+        "last_success_at": old_ok,
+    }), encoding="utf-8")
+    result, issues = aggregate_health.fleet_automation_check()
+    assert result["status"] == "failed"
+    assert issues == ["job:fleet-automation"]
+
+
+def test_in_progress_locality_automation_stays_pending_and_dead_running_job_fails(
+        tmp_path, monkeypatch):
+    state = tmp_path / "monitoring"
+    jobs = state / "jobs"
+    jobs.mkdir(parents=True)
+    marker = tmp_path / "locality-refresh-enabled"
+    marker.write_text("enabled=now\n", encoding="utf-8")
+    now = datetime.now(timezone.utc)
+    boot = now - timedelta(hours=2)
+    old_ok = (now - timedelta(days=2)).isoformat()
+    pre_boot = (boot - timedelta(minutes=5)).isoformat()
+    post_boot = (now - timedelta(minutes=2)).isoformat()
+
+    promotion = state / "enrichment-localities-promotion.json"
+    promotion.write_text(json.dumps({
+        "outcome": "accepted", "finished_at": old_ok,
+        "candidate": {"sha256": "a" * 64},
+    }), encoding="utf-8")
+    shadow = state / "locality-shadow.json"
+    shadow.write_text(json.dumps({
+        "candidate": {"sha256": "b" * 64, "summary": {"records": 4815}},
+        "coverage": {"missing": 0, "extra": 0},
+    }), encoding="utf-8")
+    timetable = state / "timetable-promotion.json"
+    timetable.write_text(json.dumps({
+        "last_accepted": {"accepted_at": (now - timedelta(minutes=3)).isoformat()},
+    }), encoding="utf-8")
+
+    monkeypatch.setattr(aggregate_health, "STATE", state)
+    monkeypatch.setattr(aggregate_health, "LOCALITY_REFRESH_MARKER", marker)
+    monkeypatch.setattr(aggregate_health, "LOCALITY_PROMOTION_STATE", promotion)
+    monkeypatch.setattr(aggregate_health, "LOCALITY_SHADOW_REPORT", shadow)
+    monkeypatch.setattr(aggregate_health, "TIMETABLE_PROMOTION_STATE", timetable)
+    monkeypatch.setattr(aggregate_health, "boot_started_at", lambda: boot)
+
+    unit_states = {
+        "bbb-locality-refresh.service": "LoadState=loaded\nActiveState=activating\n",
+        "bbb-locality-stage.service": "LoadState=loaded\nActiveState=activating\n",
+        "bbb-enrichment-promote@localities.service": (
+            "LoadState=loaded\nActiveState=activating\n"),
+    }
+
+    def fake_run(cmd, *args, **kwargs):
+        if cmd[:2] == ["systemctl", "show"]:
+            return SimpleNamespace(
+                returncode=0, stdout=unit_states.get(cmd[2], "LoadState=not-found\n"))
+        return SimpleNamespace(returncode=0, stdout="")
+
+    monkeypatch.setattr(aggregate_health.subprocess, "run", fake_run)
+
+    # First run with locality-refresh running and downstream jobs missing.
+    (jobs / "locality-refresh.json").write_text(json.dumps({
+        "last_result": "running", "last_started_at": post_boot,
+    }), encoding="utf-8")
+    result, issues = aggregate_health.locality_automation_check()
+    assert result["status"] == "pending"
+    assert result["phase"] == "refresh"
+    assert "running" in result["summary"]
+    assert issues == []
+
+    # Active locality-stage running stays pending despite newer timetable and hash diff.
+    (jobs / "locality-refresh.json").write_text(json.dumps({
+        "last_result": "success", "last_success_at": post_boot,
+        "last_finished_at": post_boot,
+    }), encoding="utf-8")
+    (jobs / "locality-stage.json").write_text(json.dumps({
+        "last_result": "running", "last_started_at": post_boot,
+        "last_success_at": old_ok,
+    }), encoding="utf-8")
+    (jobs / "enrichment-promote-localities.json").write_text(json.dumps({
+        "last_result": "success", "last_success_at": old_ok,
+        "last_finished_at": old_ok,
+    }), encoding="utf-8")
+    result, issues = aggregate_health.locality_automation_check()
+    assert result["status"] == "pending"
+    assert result["phase"] == "stage"
+    assert issues == []
+
+    # Active enrichment-promote-localities running stays pending.
+    (jobs / "locality-stage.json").write_text(json.dumps({
+        "last_result": "success", "last_success_at": post_boot,
+        "last_finished_at": post_boot,
+    }), encoding="utf-8")
+    (jobs / "enrichment-promote-localities.json").write_text(json.dumps({
+        "last_result": "running", "last_started_at": post_boot,
+        "last_success_at": old_ok,
+    }), encoding="utf-8")
+    result, issues = aggregate_health.locality_automation_check()
+    assert result["status"] == "pending"
+    assert result["phase"] == "promotion"
+    assert issues == []
+
+    # Dead systemd unit while recorded as running must fail.
+    unit_states["bbb-enrichment-promote@localities.service"] = (
+        "LoadState=loaded\nActiveState=failed\n")
+    result, issues = aggregate_health.locality_automation_check()
+    assert result["status"] == "failed"
+    assert issues == ["job:locality-automation"]
+
+    # Pre-boot running job must fail even without systemd loaded state.
+    unit_states["bbb-enrichment-promote@localities.service"] = "LoadState=not-found\n"
+    (jobs / "enrichment-promote-localities.json").write_text(json.dumps({
+        "last_result": "running", "last_started_at": pre_boot,
+        "last_success_at": old_ok,
+    }), encoding="utf-8")
+    result, issues = aggregate_health.locality_automation_check()
+    assert result["status"] == "failed"
+    assert issues == ["job:locality-automation"]
+
+
+def test_job_is_actively_running_fallback_age_and_missing_detail(
+        tmp_path, monkeypatch):
+    now = datetime.now(timezone.utc)
+    boot = now - timedelta(hours=3)
+    monkeypatch.setattr(aggregate_health, "boot_started_at", lambda: boot)
+    monkeypatch.setattr(aggregate_health, "utcnow", lambda: now)
+
+    # Without a loaded systemd unit, recent starts stay active and >1h starts fail.
+    monkeypatch.setattr(
+        aggregate_health.subprocess, "run",
+        lambda *a, **k: SimpleNamespace(
+            returncode=0, stdout="LoadState=not-found\nActiveState=inactive\n"))
+    assert aggregate_health._job_is_actively_running(
+        {"result": "running", "last_started_at": (now - timedelta(minutes=10)).isoformat()},
+        "bbb-fleet-refresh.service") is True
+    assert aggregate_health._job_is_actively_running(
+        {"result": "running", "last_started_at": (now - timedelta(hours=2)).isoformat()},
+        "bbb-fleet-refresh.service") is False
+    assert aggregate_health._job_is_actively_running(
+        {"result": "running"}, "bbb-fleet-refresh.service") is True
+
+    # OSError from systemctl uses the same recent-start fallback.
+    def raises(*a, **k):
+        raise FileNotFoundError("no systemctl")
+
+    monkeypatch.setattr(aggregate_health.subprocess, "run", raises)
+    assert aggregate_health._job_is_actively_running(
+        {"result": "running", "last_started_at": (now - timedelta(minutes=10)).isoformat()},
+        "bbb-fleet-refresh.service") is True
+    assert aggregate_health._job_is_actively_running(
+        {"result": "running", "last_started_at": (now - timedelta(hours=2)).isoformat()},
+        "bbb-fleet-refresh.service") is False
+
+
 def test_social_curation_health_reads_enabled_job_and_ledger(
         tmp_path, monkeypatch):
     state = tmp_path / "monitoring"
@@ -630,6 +880,46 @@ def test_general_health_alerts_translate_internal_issue_keys():
     assert "job:" not in incident
     assert "recovered" in recovery
     assert "job:" not in recovery
+
+
+def test_every_emitted_issue_key_maps_to_a_specific_plain_area():
+    emitted_keys = (
+        *(f"service:{unit}" for unit in aggregate_health.SERVICES),
+        *(f"job:{name}" for name in aggregate_health.JOB_MAX_AGE_HOURS),
+        "job:timetable-automation",
+        "job:editorial-refresh",
+        "job:editorial-fetch",
+        "job:editorial-promote",
+        "job:fleet-automation",
+        "job:locality-automation",
+        "job:blurb-generation",
+        "job:social-curation",
+        "credential:timetable-token-renewal-due",
+        "credential:timetable-token-expiry",
+        "credential:social-curation",
+        "timetable:provisional-holiday-due",
+        "timetable:operator-missing",
+        "timetable:allowance-still-needed",
+        "bot:writer-failing",
+        "feed:siri-vm",
+        "publish:audit-data",
+        "endpoint:site",
+        "endpoint:bot",
+        "disk:root",
+        "disk:backup-unmounted",
+        "metrics:resource-samples",
+    )
+    for key in emitted_keys:
+        area = aggregate_health.plain_issue_area(key)
+        assert area != "an automatic safety check", key
+        assert ":" not in area, key
+
+    assert aggregate_health.plain_issue_area("feed:siri-vm") == "fresh live bus information"
+    assert aggregate_health.plain_issue_area("disk:root") == "Pi storage space"
+    assert aggregate_health.plain_issue_area("disk:backup-unmounted") == "the backup drive mount"
+    assert aggregate_health.plain_issue_area("metrics:resource-samples") == "Pi resource monitoring"
+    assert aggregate_health.plain_issue_area("credential:social-curation") == (
+        "the Instagram-card Slack credential")
 
 
 def test_timetable_recovery_notifies_plainly_only_once(tmp_path, monkeypatch):
@@ -1259,7 +1549,7 @@ def test_phone_alerts_never_carry_the_details():
         monkeypatch.setattr(aggregate_health.urllib.request, "urlopen",
                             lambda request, timeout: sent.append(json.loads(request.data)) or Response())
         monkeypatch.setattr(aggregate_health.PHONE_TOPIC.__class__, "read_text",
-                            lambda self, encoding=None: "https://ntfy.sh/busbot-alerts-abcdefghijkl\n")
+                            lambda self, encoding=None: "https://ntfy.sh/busbot-alerts-abcdefghijkl\n")  # scan-secrets: allow (dummy)
         aggregate_health.notify_phone(
             ":rotating_light: *Bristol Bus Bot needs attention*\nGitHub build: <https://github.com/x|run 1>",
             urgent=True)
@@ -1277,7 +1567,7 @@ def test_notify_sends_urgent_alerts_to_slack_and_the_phone(tmp_path, monkeypatch
     webhook = tmp_path / "webhook"
     webhook.write_text(FAKE_HOOK + "\n")
     topic = tmp_path / "ntfy"
-    topic.write_text("https://ntfy.sh/busbot-alerts-abcdefghijkl\n")
+    topic.write_text("https://ntfy.sh/busbot-alerts-abcdefghijkl\n")  # scan-secrets: allow (dummy)
     monkeypatch.setattr(aggregate_health, "WEBHOOK", webhook)
     monkeypatch.setattr(aggregate_health, "PHONE_TOPIC", topic)
     sent = []
@@ -1470,6 +1760,51 @@ def test_a_missing_punctuality_target_is_a_weekly_note(tmp_path):
     assert aggregate_health.unpublished_target_note(_date(2027, 4, 5), tmp_path / "absent") == []
 
 
+def test_unpublished_target_note_prefers_audit_summary_over_full_audit_data(
+    tmp_path, monkeypatch
+):
+    from pathlib import Path
+
+    summary = tmp_path / "audit_summary.json"
+    summary.write_text(json.dumps({
+        "current_target_status": "not_yet_published",
+        "current_target_pct": None,
+        "current_target_financial_year": "2027-28",
+        "last_published_target_pct": 87,
+        "last_published_target_financial_year": "2026-27",
+    }), encoding="utf-8")
+    published = tmp_path / "audit_data.json"
+    published.write_text("{not valid json", encoding="utf-8")
+    monkeypatch.setattr(aggregate_health, "PUBLISHED", published)
+
+    reads = []
+    original_read_text = Path.read_text
+
+    def tracking_read_text(self, *args, **kwargs):
+        reads.append(self)
+        return original_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", tracking_read_text)
+
+    [note] = aggregate_health.unpublished_target_note(date(2027, 4, 5))
+    assert "2027-28" in note and "87%" in note and "2026-27" in note
+    assert reads == [summary]
+
+    # Legacy fallback: when only audit_data.json exists, read it.
+    reads.clear()
+    summary.unlink()
+    published.write_text(json.dumps({
+        "current_target_status": "not_yet_published",
+        "current_target_pct": None,
+        "current_target_financial_year": "2027-28",
+        "last_published_target_pct": 87,
+        "last_published_target_financial_year": "2026-27",
+    }), encoding="utf-8")
+    [fallback_note] = aggregate_health.unpublished_target_note(date(2027, 4, 5))
+    assert fallback_note == note
+    assert reads == [published]
+
+
 def test_failed_jobs_get_one_plain_sentence_with_reason_and_last_good_run():
     """#141: name the job, the reason and what is still safe; no codes or paths."""
     backup = {"result": "failure", "failure_code": "command_failed",
@@ -1549,3 +1884,357 @@ def test_no_live_file_leaves_the_record_alone(tmp_path):
     automatic = {"accepted_at": "2026-11-20T05:17:40+00:00"}
     assert aggregate_health.newest_accepted(
         automatic, tmp_path / "missing.db") is automatic
+
+
+def test_dead_or_restarted_running_shadow_fails_while_active_stays_pending(
+        tmp_path, monkeypatch):
+    monitoring = tmp_path / "monitoring"
+    jobs = monitoring / "jobs"
+    jobs.mkdir(parents=True)
+    boot = datetime.now(timezone.utc)
+    delivery_state = tmp_path / "delivery-state.json"
+    monkeypatch.setattr(aggregate_health, "STATE", monitoring)
+    monkeypatch.setattr(aggregate_health, "TIMETABLE_DELIVERY_STATE", delivery_state)
+    monkeypatch.setattr(aggregate_health, "TIMETABLE_DELIVERY_ENV", tmp_path / "absent.env")
+    monkeypatch.setattr(aggregate_health, "boot_started_at", lambda: boot)
+    monkeypatch.setattr(
+        aggregate_health, "timetable_promotion_check",
+        lambda: ({"status": "disabled"}, []))
+
+    unit_state = {"show": "LoadState=loaded\nActiveState=activating\n", "listed": ""}
+
+    def fake_run(cmd, *args, **kwargs):
+        if cmd[:2] == ["systemctl", "is-enabled"]:
+            return SimpleNamespace(returncode=0, stdout="enabled\n")
+        if cmd[:2] == ["systemctl", "show"]:
+            return SimpleNamespace(returncode=0, stdout=unit_state["show"])
+        if cmd[:2] == ["systemctl", "list-units"]:
+            return SimpleNamespace(returncode=0, stdout=unit_state["listed"])
+        return SimpleNamespace(returncode=0, stdout="")
+
+    monkeypatch.setattr(aggregate_health.subprocess, "run", fake_run)
+
+    pre_boot = (boot - timedelta(minutes=5)).isoformat()
+    (jobs / "timetable-shadow.json").write_text(json.dumps({
+        "last_result": "running",
+        "last_started_at": pre_boot,
+        "last_success_at": (boot - timedelta(days=1)).isoformat(),
+    }), encoding="utf-8")
+    delivery_state.write_text(json.dumps({
+        "token_expires_utc": (boot + timedelta(days=90)).isoformat(),
+        "last_shadow_attempt": {
+            "outcome": "running", "run_id": "301", "started_at": pre_boot,
+        },
+    }), encoding="utf-8")
+
+    check, issues = aggregate_health.timetable_automation_check()
+    assert check["status"] == "failed"
+    assert check["phase"] == "shadow"
+    assert check["last_attempt"]["outcome"] == "failure"
+    assert check["last_attempt"]["failure_code"] == "interrupted_by_restart"
+    assert "job:timetable-automation" in issues
+
+    post_boot = (boot + timedelta(minutes=1)).isoformat()
+    (jobs / "timetable-shadow.json").write_text(json.dumps({
+        "last_result": "running",
+        "last_started_at": post_boot,
+        "last_success_at": (boot - timedelta(days=1)).isoformat(),
+    }), encoding="utf-8")
+    delivery_state.write_text(json.dumps({
+        "token_expires_utc": (boot + timedelta(days=90)).isoformat(),
+        "last_shadow_attempt": {
+            "outcome": "running", "run_id": "302", "started_at": post_boot,
+        },
+    }), encoding="utf-8")
+    unit_state["show"] = "LoadState=loaded\nActiveState=inactive\n"
+    unit_state["listed"] = ""
+
+    check, issues = aggregate_health.timetable_automation_check()
+    assert check["status"] == "failed"
+    assert check["phase"] == "shadow"
+    assert check["last_attempt"]["outcome"] == "failure"
+    assert check["last_attempt"]["failure_code"] == "shadow_interrupted"
+    assert "job:timetable-automation" in issues
+
+    # An active attended shadow keeps automation pending even when -auto is inactive.
+    unit_state["listed"] = "bbb-timetable-shadow@302.service loaded active running attended\n"
+    check, issues = aggregate_health.timetable_automation_check()
+    assert check["status"] == "pending"
+    assert check["phase"] == "shadow"
+    assert issues == []
+
+    # An active scheduled shadow stays pending.
+    unit_state["show"] = "LoadState=loaded\nActiveState=activating\n"
+    unit_state["listed"] = ""
+    check, issues = aggregate_health.timetable_automation_check()
+    assert check["status"] == "pending"
+    assert check["phase"] == "shadow"
+    assert issues == []
+
+
+def test_dead_or_restarted_running_promotion_fails_while_active_stays_pending(
+        tmp_path, monkeypatch):
+    monitoring = tmp_path / "monitoring"
+    jobs = monitoring / "jobs"
+    jobs.mkdir(parents=True)
+    boot = datetime.now(timezone.utc)
+    marker = SimpleNamespace(
+        exists=lambda: True,
+        is_symlink=lambda: False,
+        is_file=lambda: True,
+        lstat=lambda: SimpleNamespace(st_uid=0, st_mode=stat.S_IFREG | 0o644),
+    )
+    promo_state = monitoring / "timetable-promotion.json"
+    monkeypatch.setattr(aggregate_health, "STATE", monitoring)
+    monkeypatch.setattr(aggregate_health, "TIMETABLE_PROMOTION_MARKER", marker)
+    monkeypatch.setattr(aggregate_health, "TIMETABLE_PROMOTION_STATE", promo_state)
+    monkeypatch.setattr(aggregate_health, "LIVE_TIMETABLE", tmp_path / "absent.db")
+    monkeypatch.setattr(aggregate_health, "boot_started_at", lambda: boot)
+
+    delivery = {"status": "enabled", "job": {"result": "success", "age_hours": 0.1},
+                "last_attempt": {
+                    "outcome": "success",
+                    "mode": "auto",
+                    "run_id": "300",
+                    "database_sha256": "b" * 64,
+                    "finished_at": (boot - timedelta(minutes=10)).isoformat(),
+                },
+                "token": {"days_remaining": 90}}
+    monkeypatch.setattr(
+        aggregate_health, "timetable_delivery_check", lambda: (delivery, []))
+
+    unit_state = {"show": "LoadState=loaded\nActiveState=inactive\n",
+                  "listed": "bbb-timetable-promote@auto.service loaded active running auto\n"}
+
+    def fake_run(cmd, *args, **kwargs):
+        if cmd[:2] == ["systemctl", "show"]:
+            return SimpleNamespace(returncode=0, stdout=unit_state["show"])
+        if cmd[:2] == ["systemctl", "list-units"]:
+            return SimpleNamespace(returncode=0, stdout=unit_state["listed"])
+        return SimpleNamespace(returncode=0, stdout="")
+
+    monkeypatch.setattr(aggregate_health.subprocess, "run", fake_run)
+
+    pre_boot = (boot - timedelta(minutes=9)).isoformat()
+    (jobs / "timetable-promote.json").write_text(json.dumps({
+        "last_result": "running",
+        "last_started_at": pre_boot,
+    }), encoding="utf-8")
+    promo_state.write_text(json.dumps({
+        "last_attempt": {
+            "outcome": "running",
+            "mode": "auto",
+            "started_at": pre_boot,
+            "run_id": "300",
+            "database_sha256": "b" * 64,
+        },
+    }), encoding="utf-8")
+
+    check, issues = aggregate_health.timetable_automation_check()
+    assert check["status"] == "failed"
+    assert check["phase"] == "promotion"
+    assert check["promotion_expected"] is False
+    assert check["last_attempt"]["outcome"] == "failure"
+    assert check["last_attempt"]["failure_code"] == "interrupted_by_restart"
+    assert "job:timetable-automation" in issues
+
+    # Missing attempt started_at still falls back to promotion_job last_started_at.
+    promo_state.write_text(json.dumps({
+        "last_attempt": {
+            "outcome": "running",
+            "mode": "auto",
+            "run_id": "300",
+            "database_sha256": "b" * 64,
+        },
+    }), encoding="utf-8")
+    check, issues = aggregate_health.timetable_automation_check()
+    assert check["status"] == "failed"
+    assert check["last_attempt"]["failure_code"] == "interrupted_by_restart"
+    assert "job:timetable-automation" in issues
+
+    post_boot = (boot + timedelta(minutes=1)).isoformat()
+    delivery["last_attempt"]["finished_at"] = (boot + timedelta(seconds=30)).isoformat()
+    (jobs / "timetable-promote.json").write_text(json.dumps({
+        "last_result": "running",
+        "last_started_at": post_boot,
+    }), encoding="utf-8")
+    promo_state.write_text(json.dumps({
+        "last_attempt": {
+            "outcome": "running",
+            "mode": "auto",
+            "started_at": post_boot,
+            "run_id": "300",
+            "database_sha256": "b" * 64,
+        },
+    }), encoding="utf-8")
+    unit_state["listed"] = ""
+
+    check, issues = aggregate_health.timetable_automation_check()
+    assert check["status"] == "failed"
+    assert check["phase"] == "promotion"
+    assert check["promotion_expected"] is False
+    assert check["last_attempt"]["outcome"] == "failure"
+    assert check["last_attempt"]["failure_code"] == "ended_without_result"
+    assert "job:timetable-automation" in issues
+
+    # Early crash before timetable-promotion.json updated for the new run.
+    promo_state.write_text(json.dumps({
+        "last_attempt": {
+            "outcome": "accepted",
+            "mode": "auto",
+            "finished_at": (boot - timedelta(days=1)).isoformat(),
+            "run_id": "299",
+            "database_sha256": "a" * 64,
+        },
+    }), encoding="utf-8")
+    check, issues = aggregate_health.timetable_automation_check()
+    assert check["status"] == "failed"
+    assert check["phase"] == "promotion"
+    assert check["last_attempt"]["failure_code"] == "ended_without_result"
+    assert "job:timetable-automation" in issues
+
+    # Active promotion instance stays pending without incidents.
+    promo_state.write_text(json.dumps({
+        "last_attempt": {
+            "outcome": "running",
+            "mode": "auto",
+            "started_at": post_boot,
+            "run_id": "300",
+            "database_sha256": "b" * 64,
+        },
+    }), encoding="utf-8")
+    unit_state["listed"] = "bbb-timetable-promote@auto.service loaded active running auto\n"
+    check, issues = aggregate_health.timetable_automation_check()
+    assert check["status"] == "pending"
+    assert check["phase"] == "promotion"
+    assert check["promotion_expected"] is True
+    assert issues == []
+
+
+def test_dead_or_restarted_running_blurb_job_fails_while_active_stays_pending(
+        tmp_path, monkeypatch):
+    monitoring = tmp_path / "monitoring"
+    jobs = monitoring / "jobs"
+    jobs.mkdir(parents=True)
+    marker = tmp_path / "blurb-enabled"
+    marker.write_text("enabled=now\n", encoding="utf-8")
+    boot = datetime.now(timezone.utc)
+
+    monkeypatch.setattr(aggregate_health, "STATE", monitoring)
+    monkeypatch.setattr(aggregate_health, "BLURB_GENERATION_MARKER", marker)
+    monkeypatch.setattr(aggregate_health, "BLURB_PENDING", tmp_path / "pending.json")
+    monkeypatch.setattr(aggregate_health, "BLURB_APPROVAL", tmp_path / "approval.json")
+    monkeypatch.setattr(aggregate_health, "BLURB_USAGE", tmp_path / "usage.json")
+    monkeypatch.setattr(aggregate_health, "boot_started_at", lambda: boot)
+
+    unit_state = {"show": "LoadState=loaded\nActiveState=activating\n"}
+
+    def fake_run(cmd, *args, **kwargs):
+        if cmd[:2] == ["systemctl", "show"]:
+            return SimpleNamespace(returncode=0, stdout=unit_state["show"])
+        return SimpleNamespace(returncode=0, stdout="active\n")
+
+    monkeypatch.setattr(aggregate_health.subprocess, "run", fake_run)
+
+    (jobs / "blurb-generate.json").write_text(json.dumps({
+        "last_result": "running",
+        "last_started_at": (boot - timedelta(minutes=5)).isoformat(),
+    }), encoding="utf-8")
+    status, issues = aggregate_health.blurb_generation_check()
+    assert status["status"] == "failed"
+    assert status["failure_code"] == "interrupted_by_restart"
+    assert issues == ["job:blurb-generation"]
+
+    (jobs / "blurb-generate.json").write_text(json.dumps({
+        "last_result": "running",
+        "last_started_at": (boot + timedelta(minutes=1)).isoformat(),
+    }), encoding="utf-8")
+    unit_state["show"] = "LoadState=loaded\nActiveState=failed\n"
+    status, issues = aggregate_health.blurb_generation_check()
+    assert status["status"] == "failed"
+    assert status["failure_code"] == "ended_without_result"
+    assert issues == ["job:blurb-generation"]
+
+    unit_state["show"] = "LoadState=loaded\nActiveState=activating\n"
+    status, issues = aggregate_health.blurb_generation_check()
+    assert status["status"] == "pending"
+    assert "running" in status["summary"]
+    assert issues == []
+
+
+def test_running_state_fails_safe_and_checks_expose_start_timestamps(
+        tmp_path, monkeypatch):
+    boot = datetime.now(timezone.utc)
+    monkeypatch.setattr(aggregate_health, "boot_started_at", lambda: boot)
+
+    # Uninstalled unit (CI environment) stays non-failing even with invalid/naive time.
+    monkeypatch.setattr(
+        aggregate_health.subprocess, "run",
+        lambda *a, **k: SimpleNamespace(
+            returncode=0, stdout="LoadState=not-found\nActiveState=inactive\n"))
+    assert aggregate_health._running_state(
+        "not-a-timestamp", "bbb-blurb-generate.service") == (False, None)
+    assert aggregate_health._running_state(
+        "2026-01-01T00:00:00", template_glob="bbb-timetable-promote@*.service") == (False, None)
+
+    # Failing list-units does not declare a template unit dead.
+    def list_fails(cmd, *a, **k):
+        if cmd[:2] == ["systemctl", "show"]:
+            return SimpleNamespace(returncode=0, stdout="LoadState=loaded\nActiveState=inactive\n")
+        return SimpleNamespace(returncode=1, stdout="")
+
+    monkeypatch.setattr(aggregate_health.subprocess, "run", list_fails)
+    assert aggregate_health._running_state(
+        (boot + timedelta(seconds=1)).isoformat(),
+        template_glob="bbb-timetable-promote@*.service") == (False, None)
+
+    # OSError from systemctl fails safe.
+    def raises(*a, **k):
+        raise FileNotFoundError("no systemctl")
+
+    monkeypatch.setattr(aggregate_health.subprocess, "run", raises)
+    assert aggregate_health._running_state(
+        (boot + timedelta(seconds=1)).isoformat(),
+        "bbb-blurb-generate.service") == (False, None)
+
+    # Start timestamps are preserved by _fleet_job, delivery, and promotion checks.
+    monitoring = tmp_path / "monitoring"
+    jobs = monitoring / "jobs"
+    jobs.mkdir(parents=True)
+    started = boot.isoformat()
+    (jobs / "blurb-generate.json").write_text(
+        json.dumps({"last_result": "running", "last_started_at": started}),
+        encoding="utf-8")
+    (jobs / "timetable-shadow.json").write_text(
+        json.dumps({"last_result": "running", "last_started_at": started}),
+        encoding="utf-8")
+    (jobs / "timetable-promote.json").write_text(
+        json.dumps({"last_result": "running", "last_started_at": started}),
+        encoding="utf-8")
+    delivery_state = tmp_path / "delivery.json"
+    delivery_state.write_text(
+        json.dumps({"token_expires_utc": (boot + timedelta(days=90)).isoformat()}),
+        encoding="utf-8")
+    promo_state = tmp_path / "promo.json"
+    promo_state.write_text(
+        json.dumps({"last_attempt": {"outcome": "running", "started_at": started}}),
+        encoding="utf-8")
+    marker = SimpleNamespace(
+        exists=lambda: True, is_symlink=lambda: False, is_file=lambda: True,
+        lstat=lambda: SimpleNamespace(st_uid=0, st_mode=stat.S_IFREG | 0o644))
+    monkeypatch.setattr(aggregate_health, "STATE", monitoring)
+    monkeypatch.setattr(aggregate_health, "TIMETABLE_DELIVERY_STATE", delivery_state)
+    monkeypatch.setattr(aggregate_health, "TIMETABLE_DELIVERY_ENV", tmp_path / "absent.env")
+    monkeypatch.setattr(aggregate_health, "TIMETABLE_PROMOTION_MARKER", marker)
+    monkeypatch.setattr(aggregate_health, "TIMETABLE_PROMOTION_STATE", promo_state)
+    monkeypatch.setattr(
+        aggregate_health.subprocess, "run",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout=""))
+
+    assert aggregate_health._fleet_job("blurb-generate")["last_started_at"] == started
+    assert aggregate_health.timetable_delivery_check()[0]["job"]["last_started_at"] == started
+    promo, _ = aggregate_health.timetable_promotion_check()
+    assert promo["job"]["last_started_at"] == started
+    assert promo["last_attempt"]["started_at"] == started
+
+

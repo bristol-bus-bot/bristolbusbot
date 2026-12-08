@@ -17,6 +17,7 @@ The figures describe the timetable and the service, not drivers.
 from __future__ import annotations
 
 import json
+import sqlite3
 import statistics
 from collections import defaultdict
 from datetime import datetime
@@ -24,6 +25,7 @@ from datetime import datetime
 import route_split
 import segment_analysis
 import stop_places
+from audit_operators import SHOW_OPERATORS
 
 MIN_JOURNEYS = 30
 TIGHT_S = 120
@@ -61,7 +63,12 @@ def _termini_and_names(timetable, keys):
     if not segment_analysis.has_tables(timetable, "routes", "agency", "stops"):
         return termini, {}
     names = dict(timetable.execute("SELECT stop_code, stop_name FROM stops"))
-    wanted = {(k[0], k[1]) for k in keys}
+    operators = sorted(SHOW_OPERATORS)
+    allowed = set(operators)
+    wanted = {(k[0], k[1]) for k in keys if k[0] in allowed}
+    if not wanted or not operators:
+        return termini, names
+    placeholders = ",".join("?" for _ in operators)
     current, last = None, None
 
     def close():
@@ -69,13 +76,15 @@ def _termini_and_names(timetable, keys):
             termini[(current[1], current[2], current[3])].add(last)
 
     for noc, route, direction, trip, code in timetable.execute(
-            """SELECT a.agency_noc, r.route_short_name, t.direction_id, t.trip_id, s.stop_code
-                 FROM trips t JOIN routes r ON r.route_id = t.route_id
-                 JOIN agency a ON a.agency_id = r.agency_id
-                 JOIN stop_times st ON st.trip_id = t.trip_id
-                 JOIN stops s ON s.stop_id = st.stop_id
-                WHERE COALESCE(st.timepoint, 1) = 1
-                ORDER BY t.trip_id, st.stop_sequence"""):
+            f"""SELECT a.agency_noc, r.route_short_name, t.direction_id, t.trip_id, s.stop_code
+                  FROM trips t JOIN routes r ON r.route_id = t.route_id
+                  JOIN agency a ON a.agency_id = r.agency_id
+                  JOIN stop_times st ON st.trip_id = t.trip_id
+                  JOIN stops s ON s.stop_id = st.stop_id
+                 WHERE a.agency_noc IN ({placeholders})
+                   AND COALESCE(st.timepoint, 1) = 1
+                 ORDER BY t.trip_id, st.stop_sequence""",
+            operators):
         if current is None or trip != current[0]:
             close()
             current = (trip, noc, route, direction)
@@ -91,6 +100,8 @@ def rollup_day(conn, timetable, date_str, *, commit=True):
     split = route_split.for_connection(conn)
     groups = defaultdict(list)
     for p in pairs:
+        if p["operator"] not in SHOW_OPERATORS:
+            continue
         # Stored under the public label ("4 Bath"); the timetable still knows
         # the route by its plain number, which the termini lookup needs.
         label = split.route(p["operator"], p["route"], p.get("trip_id"), p.get("stop_code"))
@@ -180,14 +191,16 @@ def classify(key, s, stats, meta, weeks):
 
 def build(conn, window, pooled_label, public_route):
     """Reviewed stretches per public label: {label: {"routes": {...}, "worst": [...]}}."""
-    if not window:
+    if not window or not SHOW_OPERATORS:
         return {}
     placeholders = ",".join("?" for _ in window)
+    op_ph = ",".join("?" for _ in SHOW_OPERATORS)
     try:
         rows = conn.execute(
-            f"SELECT * FROM daily_segment_changes WHERE service_date IN ({placeholders})",
-            window).fetchall()
-    except Exception:
+            f"SELECT * FROM daily_segment_changes"
+            f" WHERE service_date IN ({placeholders}) AND operator IN ({op_ph})",
+            [*window, *SHOW_OPERATORS]).fetchall()
+    except sqlite3.OperationalError:
         return {}
     stats, meta, weeks = _pool(rows, window)
     towns = stop_places.load()

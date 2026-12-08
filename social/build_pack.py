@@ -168,18 +168,56 @@ def _powertrain_summary(days: list[dict], operator: str,
     }
 
 
+def _is_zero_service_christmas(day: dict, day_date: date, operator: str) -> bool:
+    if (day_date.month, day_date.day) != (12, 25):
+        return False
+    by_operator = day.get("by_operator") or {}
+    op_overall = (by_operator.get(operator) or {}).get("overall")
+    if isinstance(op_overall, dict):
+        return (op_overall.get("readings_in_gate") == 0
+                and op_overall.get("on_time_pct") is None)
+    all_overall = (by_operator.get("ALL") or {}).get("overall")
+    if isinstance(all_overall, dict):
+        return (all_overall.get("readings_in_gate") == 0
+                and all_overall.get("on_time_pct") is None)
+    return False
+
+
 def build_week(audit: dict, operator: str | None = None) -> dict:
     operator = operator or audit.get("operator") or "ALL"
-    days = sorted(audit.get("days") or [], key=lambda day: day.get("service_date", ""))
-    if len(days) < 7:
+    published = sorted(
+        audit.get("days") or [],
+        key=lambda day: day.get("service_date", ""),
+    )
+    if not published:
         raise ValueError("Bus Week requires seven published daily rollups")
-    days = days[-7:]
-    parsed = [_service_date(day["service_date"]) for day in days]
-    if any(current - previous != timedelta(days=1)
-           for previous, current in zip(parsed, parsed[1:])):
-        raise ValueError("the latest seven audit rollups are not consecutive days")
+    all_dates: dict[date, dict] = {}
+    by_date: dict[date, dict] = {}
+    for day in published:
+        day_date = _service_date(day["service_date"]).date()
+        all_dates[day_date] = day
+        if not _is_zero_service_christmas(day, day_date, operator):
+            by_date[day_date] = day
+    latest_date = max(all_dates)
+    cal_dates = [
+        latest_date - timedelta(days=offset)
+        for offset in range(6, -1, -1)
+    ]
+    missing = [d for d in cal_dates if d not in by_date]
+    if not missing:
+        days = [by_date[d] for d in cal_dates]
+    elif (len(missing) == 1
+          and missing[0].month == 12
+          and missing[0].day == 25):
+        days = [by_date[d] for d in cal_dates if d in by_date]
+    elif len(published) < 7:
+        raise ValueError("Bus Week requires seven published daily rollups")
+    else:
+        raise ValueError(
+            "the latest seven audit rollups are not consecutive days")
 
     overall = []
+    overall_by_date: dict[date, dict] = {}
     for day in days:
         operator_rollup = (day.get("by_operator") or {}).get(operator)
         values = (operator_rollup or {}).get("overall") if operator_rollup else None
@@ -190,6 +228,7 @@ def build_week(audit: dict, operator: str | None = None) -> dict:
                ("readings_in_gate", "on_time", "on_time_pct")):
             raise ValueError(f"{day['service_date']} lacks exact weekly count fields")
         overall.append(values)
+        overall_by_date[_service_date(day["service_date"]).date()] = values
 
     readings = sum(int(item["readings_in_gate"]) for item in overall)
     on_time = sum(int(item["on_time"]) for item in overall)
@@ -210,7 +249,7 @@ def build_week(audit: dict, operator: str | None = None) -> dict:
     target_source_url = str(audit["current_target_source_url"])
     target_starts_on = date.fromisoformat(audit["current_target_starts_on"])
     target_ends_on = date.fromisoformat(audit["current_target_ends_on"])
-    if parsed[0].date() < target_starts_on or parsed[-1].date() > target_ends_on:
+    if cal_dates[0] < target_starts_on or cal_dates[-1] > target_ends_on:
         raise ValueError(
             "Bus Week crosses WECA punctuality target periods; choose seven "
             "days covered by one published financial-year target"
@@ -221,14 +260,17 @@ def build_week(audit: dict, operator: str | None = None) -> dict:
     week = {
         "operatorCode": operator,
         "operatorName": _operator_name(audit, operator),
-        "startDate": parsed[0].date().isoformat(),
-        "endDate": parsed[-1].date().isoformat(),
+        "startDate": cal_dates[0].isoformat(),
+        "endDate": cal_dates[-1].isoformat(),
         "onTimePct": on_time_pct,
         "onTimeReadings": on_time,
         "readings": readings,
-        "serviceDays": 7,
+        "serviceDays": len(days),
         "qualification": sample,
-        "daily": [float(item["on_time_pct"]) for item in overall],
+        "daily": [
+            float(overall_by_date[d]["on_time_pct"]) if d in overall_by_date else None
+            for d in cal_dates
+        ],
         "targetPct": target_pct,
         "targetLabel": f"WECA {target_financial_year} area target",
         "targetFinancialYear": target_financial_year,
@@ -330,6 +372,10 @@ def _reconcile_frozen_delays(
         frozen_total = sum(
             frozen.get((service_date, bucket), 0)
             for bucket in DELAY_BUCKETS)
+        if (published is None
+                and service_date.endswith("1225")
+                and frozen_total == 0):
+            continue
         if published is None or frozen_total != published:
             raise ValueError(
                 "weekly frozen histogram does not match the published daily "
@@ -427,16 +473,43 @@ def _recent_departures(conn: sqlite3.Connection | None, post: dict,
     stop_code = post.get("stopCode")
     if conn is None or not stop_code:
         return [current]
+    cols = {
+        str(row[1])
+        for row in conn.execute("PRAGMA table_info(timepoint_observations)")
+    }
+    event_ts = post.get("eventTimestamp")
+    clauses = [
+        "stop_code = ?",
+        "observed_delay_s IS NOT NULL",
+        "gps_distance_m IS NOT NULL AND gps_distance_m <= 150",
+        "(recorded_at IS NULL OR julianday(recorded_at) <= julianday(?))",
+    ]
+    params: list[object] = [stop_code, event_ts]
+    if "service_date" in cols and event_ts:
+        try:
+            parsed = datetime.fromisoformat(
+                str(event_ts).replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=timezone.utc)
+            from zoneinfo import ZoneInfo
+            anchor_day = parsed.astimezone(ZoneInfo("Europe/London")).date()
+        except ValueError:
+            anchor_day = None
+        if anchor_day is not None:
+            start_day = (anchor_day - timedelta(days=2)).strftime("%Y%m%d")
+            end_day = (anchor_day + timedelta(days=1)).strftime("%Y%m%d")
+            clauses.append("service_date BETWEEN ? AND ?")
+            params.extend((start_day, end_day))
+    if "is_origin" in cols:
+        clauses.append("COALESCE(is_origin, 0) = 0")
+    where_sql = "\n              AND ".join(clauses)
     rows = conn.execute(
-        """SELECT observed_delay_s, siri_journey_ref, vehicle_ref
-             FROM timepoint_observations
-            WHERE stop_code = ?
-              AND observed_delay_s IS NOT NULL
-              AND gps_distance_m IS NOT NULL AND gps_distance_m <= 150
-              AND (recorded_at IS NULL OR julianday(recorded_at) <= julianday(?))
-            ORDER BY recorded_at DESC
-            LIMIT ?""",
-        (stop_code, post["eventTimestamp"], limit),
+        f"""SELECT observed_delay_s, siri_journey_ref, vehicle_ref
+              FROM timepoint_observations
+             WHERE {where_sql}
+             ORDER BY recorded_at DESC
+             LIMIT ?""",
+        (*params, limit),
     ).fetchall()
     values = []
     matched = False
