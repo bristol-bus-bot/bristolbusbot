@@ -343,3 +343,158 @@ def test_week_explains_a_target_not_yet_published():
 
     with pytest.raises(ValueError, match="not published a punctuality target for 2027-28"):
         build_pack.build_week(audit)
+
+
+def christmas_audit_payload(service_dates: list[str], *, readings: int = 200):
+    payload = audit_payload(readings=readings)
+    template = payload["days"][0]
+    days = []
+    for index, service_date in enumerate(service_dates):
+        on_time = 120 + index
+        overall = {
+            "readings_in_gate": readings,
+            "on_time": on_time,
+            "early": 20,
+            "late": readings - on_time - 20,
+            "on_time_pct": round(100 * on_time / readings, 1),
+            "sample_support": dict(
+                readings=readings, on_time=on_time, journeys=readings,
+                squared_weights=readings, service_days=1),
+        }
+        days.append({
+            "service_date": service_date,
+            "by_operator": {
+                "ALL": {"overall": dict(overall), "fleet": template["by_operator"]["ALL"]["fleet"]},
+                "FBRI": {"overall": dict(overall), "fleet": template["by_operator"]["FBRI"]["fleet"]},
+                "SCGL": dict(template["by_operator"]["SCGL"]),
+            },
+        })
+    payload["days"] = days
+    return payload
+
+
+def test_week_allows_missing_christmas_day_in_six_day_window():
+    payload = christmas_audit_payload(
+        ["20261220", "20261221", "20261222", "20261223", "20261224", "20261226"]
+    )
+    week = build_pack.build_week(payload)
+    assert week["startDate"] == "2026-12-20"
+    assert week["endDate"] == "2026-12-26"
+    assert week["serviceDays"] == 6
+    assert week["readings"] == 1200
+    assert week["qualification"]["service_days"] == 6
+    assert week["powertrain"]["electric"]["qualification"]["service_days"] == 6
+    assert week["daily"] == [60.0, 60.5, 61.0, 61.5, 62.0, None, 62.5]
+
+
+def test_week_takes_seven_calendar_days_around_christmas_when_more_days_exist():
+    payload = christmas_audit_payload(
+        [
+            "20261219", "20261220", "20261221", "20261222",
+            "20261223", "20261224", "20261226", "20261227",
+        ]
+    )
+    week = build_pack.build_week(payload)
+    assert week["startDate"] == "2026-12-21"
+    assert week["endDate"] == "2026-12-27"
+    assert week["serviceDays"] == 6
+    assert week["readings"] == 1200
+    assert week["daily"] == [61.0, 61.5, 62.0, 62.5, None, 63.0, 63.5]
+
+
+def test_week_allows_zero_service_christmas_rollup_if_present():
+    payload = christmas_audit_payload(
+        ["20261220", "20261221", "20261222", "20261223", "20261224", "20261226"]
+    )
+    christmas = {
+        "service_date": "20261225",
+        "by_operator": {
+            "ALL": {
+                "overall": {
+                    "readings_in_gate": 0,
+                    "on_time": 0,
+                    "early": 0,
+                    "late": 0,
+                    "on_time_pct": None,
+                },
+                "fleet": [],
+            },
+        },
+    }
+    payload["days"].insert(5, christmas)
+    week = build_pack.build_week(payload)
+    assert week["startDate"] == "2026-12-20"
+    assert week["endDate"] == "2026-12-26"
+    assert week["serviceDays"] == 6
+    assert week["daily"] == [60.0, 60.5, 61.0, 61.5, 62.0, None, 62.5]
+
+
+def test_week_still_rejects_extra_christmas_week_gaps_and_non_christmas_short_weeks():
+    missing_two = christmas_audit_payload(
+        ["20261219", "20261220", "20261221", "20261222", "20261223", "20261224", "20261227"]
+    )
+    with pytest.raises(ValueError, match="not consecutive"):
+        build_pack.build_week(missing_two)
+
+    non_christmas_six = christmas_audit_payload(
+        ["20260720", "20260721", "20260722", "20260723", "20260724", "20260726"]
+    )
+    with pytest.raises(ValueError, match="seven published daily rollups"):
+        build_pack.build_week(non_christmas_six)
+
+
+def test_christmas_week_reconciles_frozen_delays_without_christmas_day_rows():
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(
+        """CREATE TABLE timepoint_observations (
+               service_date TEXT, operator TEXT,
+               observed_delay_s INTEGER, gps_distance_m INTEGER,
+               recorded_at TEXT
+           );
+           CREATE TABLE daily_delay_histogram (
+               service_date TEXT, operator TEXT, route TEXT,
+               bucket TEXT, n INTEGER
+           );""")
+    payload = christmas_audit_payload(
+        ["20261220", "20261221", "20261222", "20261223", "20261224", "20261226"]
+    )
+    raw_rows = []
+    frozen_rows = []
+    for index, day in enumerate(payload["days"]):
+        service_date = day["service_date"]
+        on_time = 120 + index
+        late = 200 - on_time
+        raw_rows.extend(
+            (service_date, "FBRI", 120, 25,
+             f"{service_date[:4]}-{service_date[4:6]}-{service_date[6:8]}T05:00:00Z")
+            for _ in range(on_time))
+        raw_rows.extend(
+            (service_date, "FBRI", 600, 25,
+             f"{service_date[:4]}-{service_date[4:6]}-{service_date[6:8]}T05:00:00Z")
+            for _ in range(late))
+        raw_rows.append((
+            service_date, "FBRI", 359, 25,
+            f"{service_date[:4]}-{service_date[4:6]}-{service_date[6:8]}T09:00:00Z"))
+        frozen_rows.extend([
+            (service_date, "FBRI", None, "on_time", on_time),
+            (service_date, "FBRI", None, "late_6_10", late),
+        ])
+    conn.executemany(
+        "INSERT INTO timepoint_observations VALUES (?,?,?,?,?)", raw_rows)
+    conn.executemany(
+        "INSERT INTO daily_delay_histogram VALUES (?,?,?,?,?)", frozen_rows)
+
+    week = build_pack.build_week(payload)
+    distribution = build_pack.build_distribution(conn, payload, week)
+
+    assert sum(distribution["counts"]) == week["readings"]
+    assert sum(distribution["counts"][5:12]) == week["onTimeReadings"]
+    assert distribution["postRollupExtrasExcluded"] == 6
+
+    # Unexpected non-zero frozen counts on missing Christmas Day must still fail closed.
+    conn.execute(
+        "INSERT INTO daily_delay_histogram VALUES ('20261225', 'FBRI', NULL, 'on_time', 1)"
+    )
+    with pytest.raises(ValueError, match="20261225"):
+        build_pack.build_distribution(conn, payload, week)
+
