@@ -10,6 +10,7 @@ minutes later than its earlier ones that day.
 """
 from __future__ import annotations
 
+import sqlite3
 import statistics
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -66,7 +67,7 @@ def build(conn, window, public_route, network_label: str) -> dict[tuple[str, str
             if key not in first:
                 label = split.route(operator, route, trip, stop)
                 first[key] = (operator, label, vehicle, int(delay), _hour(scheduled), scheduled)
-    except Exception:  # noqa: BLE001 - an optional extra; never blocks the export
+    except sqlite3.OperationalError:
         return {}
 
     trips = defaultdict(lambda: {"morning": [], "later": []})

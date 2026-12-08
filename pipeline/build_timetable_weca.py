@@ -396,19 +396,57 @@ def create_indexes(conn):
     logger.info(f"  Created {len(indexes)} indexes")
 
 
+GTFS_TABLES = frozenset({
+    "stops",
+    "routes",
+    "agency",
+    "calendar",
+    "calendar_dates",
+    "trips",
+    "stop_times",
+})
+
+
+def _allowed_columns(conn, table_name: str) -> set[str]:
+    if table_name not in GTFS_TABLES:
+        raise ValueError(f"unexpected GTFS table: {table_name!r}")
+    rows = conn.execute(f'PRAGMA table_info("{table_name}")').fetchall()
+    allowed = {row[1] for row in rows}
+    if not allowed:
+        raise ValueError(f"GTFS table has no columns: {table_name}")
+    return allowed
+
+
+def _select_gtfs_columns(fieldnames, allowed: set[str], table_name: str,
+                         file_path: Path) -> list[str]:
+    raw_columns = [col for col in (fieldnames or []) if isinstance(col, str)]
+    if not raw_columns:
+        raise ValueError(f"GTFS file has no header: {file_path}")
+    columns = list(dict.fromkeys(col for col in raw_columns if col in allowed))
+    if not columns:
+        raise ValueError(
+            f"GTFS file has no recognised columns for {table_name}: {file_path}")
+    return columns
+
+
 def load_csv_filtered(conn, table_name: str, file_path: Path,
                       filter_set: set | None = None,
                       filter_column: str | None = None,
                       *, required: bool = True) -> int:
     """Stream a GTFS CSV into SQLite, optionally retaining selected rows."""
+    allowed = _allowed_columns(conn, table_name)
     if not file_path.exists():
         if required:
             raise FileNotFoundError(f"required GTFS file not found: {file_path}")
         logger.info(f"Optional GTFS file not found: {file_path}")
         return 0
 
-    if filter_set is not None and not filter_column:
-        raise ValueError("filter_column is required when filter_set is supplied")
+    if filter_set is not None:
+        if not filter_column:
+            raise ValueError("filter_column is required when filter_set is supplied")
+        if filter_column not in allowed:
+            raise ValueError(
+                f"unexpected filter column {filter_column!r} for {table_name}")
     filter_desc = (f" (filtered by {filter_column})"
                    if filter_set is not None else "")
     logger.info(f"Loading {file_path.name} into {table_name}{filter_desc}...")
@@ -419,12 +457,15 @@ def load_csv_filtered(conn, table_name: str, file_path: Path,
     batch = []
     with open(file_path, 'r', encoding='utf-8-sig', newline='') as f:
         reader = csv.DictReader(f)
-        columns = list(reader.fieldnames or [])
-        if not columns:
-            raise ValueError(f"GTFS file has no header: {file_path}")
+        columns = _select_gtfs_columns(
+            reader.fieldnames, allowed, table_name, file_path)
+        if filter_set is not None and filter_column not in columns:
+            raise ValueError(
+                f"GTFS file missing filter column {filter_column!r}: {file_path}")
+        quoted_cols = ','.join(f'"{col}"' for col in columns)
         placeholders = ','.join('?' for _ in columns)
-        sql = (f"INSERT OR REPLACE INTO {table_name} ({','.join(columns)}) "
-               f"VALUES ({placeholders})")
+        sql = (f'INSERT OR REPLACE INTO "{table_name}" ({quoted_cols}) '
+               f'VALUES ({placeholders})')
 
         for row in reader:
             total += 1
@@ -462,6 +503,7 @@ def load_stop_times_filtered(conn, file_path: Path,
     This is the biggest file (often 10M+ rows) so we process it in a streaming
     fashion rather than loading it all into memory.
     """
+    allowed = _allowed_columns(conn, "stop_times")
     if not file_path.exists():
         raise FileNotFoundError(f"required GTFS file not found: {file_path}")
     
@@ -470,20 +512,21 @@ def load_stop_times_filtered(conn, file_path: Path,
     loaded = 0
     total = 0
     batch = []
-    columns = None
     used_stop_ids = set()
     
     with open(file_path, 'r', encoding='utf-8-sig', newline='') as f:
         reader = csv.DictReader(f)
+        columns = _select_gtfs_columns(
+            reader.fieldnames, allowed, "stop_times", file_path)
+        quoted_cols = ','.join(f'"{col}"' for col in columns)
+        placeholders = ','.join('?' for _ in columns)
+        sql = f'INSERT OR REPLACE INTO "stop_times" ({quoted_cols}) VALUES ({placeholders})'
         
         for row in reader:
             total += 1
             
             if row.get('trip_id', '') not in trip_ids:
                 continue
-            
-            if columns is None:
-                columns = list(row.keys())
             
             batch.append([row.get(col, '') for col in columns])
             stop_id = row.get('stop_id', '')
@@ -492,8 +535,6 @@ def load_stop_times_filtered(conn, file_path: Path,
             loaded += 1
             
             if len(batch) >= 10000:
-                placeholders = ','.join(['?' for _ in columns])
-                sql = f"INSERT OR REPLACE INTO stop_times ({','.join(columns)}) VALUES ({placeholders})"
                 conn.executemany(sql, batch)
                 batch = []
                 
@@ -504,9 +545,7 @@ def load_stop_times_filtered(conn, file_path: Path,
                 logger.info(f"  Scanned {total:,} rows, loaded {loaded:,}...")
     
     # Final batch
-    if batch and columns:
-        placeholders = ','.join(['?' for _ in columns])
-        sql = f"INSERT OR REPLACE INTO stop_times ({','.join(columns)}) VALUES ({placeholders})"
+    if batch:
         conn.executemany(sql, batch)
     
     if loaded == 0:
