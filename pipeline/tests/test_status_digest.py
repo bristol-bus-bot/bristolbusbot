@@ -301,6 +301,29 @@ def test_moving_occasions_without_next_years_dates_are_flagged(tmp_path):
     assert status_digest.moving_occasion_lines(date(2027, 4, 28), tmp_path / "missing.json") == []
 
 
+def test_facts_the_weekly_recheck_could_not_verify_get_one_line_each(tmp_path):
+    from datetime import date
+    import json as _json
+    context = tmp_path / "editorial-context.json"
+    context.write_text(_json.dumps({"facts": [
+        {"id": "ok", "review_due": "2027-03-09", "verification": {"result": "verified"}},
+        {"id": "gone", "review_due": "2027-01-31", "verification": {"result": "unverified"}},
+        {"id": "blocked", "review_due": "2027-01-31", "verification": {"result": "unfetchable"}},
+        {"id": "vague", "review_due": "2027-01-31", "verification": {"result": "needs_review"}},
+        {"id": "retired", "review_due": "2026-12-01", "verification": {"result": "unverified"}},
+        {"id": "unchecked", "review_due": "2027-01-31"},
+    ]}), encoding="utf-8")
+    lines = status_digest.fact_check_lines(date(2026, 12, 9), context)
+    assert lines == [
+        "Fact gone was not re-checked: its source no longer shows it. It retires on 31 Jan.",
+        "Fact blocked was not re-checked: its source could not be read. It retires on 31 Jan.",
+        "Fact vague was not re-checked: it is too vague to check automatically, "
+        "so it needs a person. It retires on 31 Jan.",
+    ]
+    assert all("\u2014" not in line for line in lines)
+    assert status_digest.fact_check_lines(date(2026, 12, 9), tmp_path / "missing.json") == []
+
+
 def test_daily_message_shows_editorial_reviews_only_when_overdue(tmp_path, monkeypatch):
     monkeypatch.setattr(status_digest, "EDITORIAL_CONTEXT", tmp_path / "missing.json")
     today = date(2026, 11, 20)
