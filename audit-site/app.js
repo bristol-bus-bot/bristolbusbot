@@ -62,6 +62,8 @@ function escapeHTML(value) {
 }
 
 function finiteNumber(value, fallback = 0) {
+  if (value === null || value === undefined) return fallback;
+  if (typeof value === "string" && value.trim() === "") return fallback;
   const number = Number(value);
   return Number.isFinite(number) ? number : fallback;
 }

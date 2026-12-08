@@ -37,6 +37,15 @@ export function createSystemCommandRateLimiter() {
 }
 
 /**
+ * Clamp the /api/recent-posts ?limit= query parameter to [1, 20] (default 5),
+ * preventing negative numbers from reaching SQLite LIMIT (which treats < 0 as unlimited).
+ */
+export function clampRecentPostsLimit(raw: unknown): number {
+    const parsed = typeof raw === 'string' ? Number.parseInt(raw, 10) : Number.NaN;
+    return Math.max(1, Math.min(parsed || 5, 20));
+}
+
+/**
  * Express API routes service: health, logs, runtime control and
  * database reload. Control endpoints require the bearer token.
  */
@@ -251,7 +260,7 @@ export class APIRoutes {
                     try {
                         // Each line is either structured JSON or raw text;
                         // wrap raw lines so the dashboard renders both.
-                        const logs = stdout.trim().split('\\n').map(line => {
+                        const logs = stdout.trim().split(/\r?\n/).map(line => {
                             if (!line.trim()) return null;
                             try { 
                                 return JSON.parse(line); 
@@ -672,7 +681,7 @@ export class APIRoutes {
                 return;
             }
 
-            const limit = Math.min(parseInt(req.query.limit as string) || 5, 20);
+            const limit = clampRecentPostsLimit(req.query.limit);
             const posts = await this.databaseManager.getRecentPosts(limit);
 
             // Build web URLs from AT Protocol URIs
