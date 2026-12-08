@@ -743,7 +743,11 @@ class TimetablePromoter:
         try:
             self.stage(candidate)
             self.fault("before_replace")
-            promoted_result = promote(self.config.live_root)
+            promoted_result = promote(
+                self.config.live_root,
+                prevalidated_sha256=candidate.sha256,
+                prevalidated_result=candidate.validation,
+            )
             promoted = True
             self.fault("after_replace")
             if promoted_result != candidate.validation \
