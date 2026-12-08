@@ -193,29 +193,56 @@ function splitRoute(label) {
 }
 
 // --- Lazy per-operator files ------------------------------------------------
+function fetchCachedJSON(cache, key, load, clear) {
+  if (cache[key]) return cache[key];
+  let pending;
+  try {
+    pending = Promise.resolve(load());
+  } catch (_error) {
+    return Promise.resolve(null);
+  }
+  const entry = pending
+    .then((response) => {
+      if (!response || !response.ok) throw new Error(`HTTP ${response?.status}`);
+      return response.json();
+    })
+    .catch(() => {
+      if (cache[key] === entry) clear();
+      return null;
+    });
+  cache[key] = entry;
+  return entry;
+}
+
 function loadHourly(operator) {
   const file = state.data.hourly?.files?.[operator];
   if (!file || !/^hourly\/[A-Za-z0-9_-]+\.json$/.test(file)) return Promise.resolve(null);
-  state.hourly[operator] ||= fetch(file, { cache: "no-store" })
-    .then((response) => (response.ok ? response.json() : null))
-    .catch(() => null);
-  return state.hourly[operator];
+  return fetchCachedJSON(
+    state.hourly,
+    operator,
+    () => fetch(file, { cache: "no-store" }),
+    () => { delete state.hourly[operator]; },
+  );
 }
 
 function loadSegments(operator) {
   const file = state.data.segments?.files?.[operator];
   if (!file || !/^segments\/[A-Za-z0-9_-]+\.json$/.test(file)) return Promise.resolve(null);
-  state.segments[operator] ||= fetch(file, { cache: "no-store" })
-    .then((response) => (response.ok ? response.json() : null))
-    .catch(() => null);
-  return state.segments[operator];
+  return fetchCachedJSON(
+    state.segments,
+    operator,
+    () => fetch(file, { cache: "no-store" }),
+    () => { delete state.segments[operator]; },
+  );
 }
 
 function loadPlaces() {
-  state.places ||= fetch("places.json")
-    .then((response) => (response.ok ? response.json() : null))
-    .catch(() => null);
-  return state.places;
+  return fetchCachedJSON(
+    state,
+    "places",
+    () => fetch("places.json"),
+    () => { state.places = null; },
+  );
 }
 
 // --- Time of day -------------------------------------------------------------
