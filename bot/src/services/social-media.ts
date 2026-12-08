@@ -41,6 +41,7 @@ export class SocialMediaManager {
     private currentFallbackReason?: string;
     private followerInterval: NodeJS.Timeout | null = null;
     private processingStory = false;
+    private periodicPostingPaused = false;
     private recentStories: PublishedStory[] = [];
     private reserveText(): string {
         return reservePost(Date.now(), this.aiCommentary?.getPublicationLedger?.()?.records || []);
@@ -49,6 +50,10 @@ export class SocialMediaManager {
 
     setStoryProvider(provider: () => BusEvent[]): void {
         this.storyProvider = provider;
+    }
+
+    setPeriodicPostingPaused(paused: boolean): void {
+        this.periodicPostingPaused = paused;
     }
 
     private observationValidator: ((event: BusEvent) => boolean) | null = null;
@@ -659,6 +664,10 @@ public async processEventCollector(): Promise<void> {
     let publishing = false;
     try {
         this.appState.resetDailyCounters();
+        if (this.periodicPostingPaused) {
+            this.appState.getAndClearBusEvents();
+            return;
+        }
         if (this.hasReachedDailyLimit()) {
             this.appState.getAndClearBusEvents();
             return;

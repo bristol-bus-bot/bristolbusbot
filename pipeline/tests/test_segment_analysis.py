@@ -144,3 +144,65 @@ def test_negative_running_time_is_excluded(tmp_path):
     journey(audit, tt, "A", "20261021", [(5, "08:00", 300), (9, "08:06", -300)])
     pairs, tally = run(tmp_path, audit, tt)
     assert pairs == [] and tally["impossible"] == 1
+
+
+class _SpyTimetable:
+    def __init__(self, conn):
+        self._conn = conn
+        self.queries = []
+
+    def execute(self, sql, params=()):
+        rows = self._conn.execute(sql, params).fetchall()
+        self.queries.append((sql, list(params), rows))
+        return iter(rows)
+
+
+def test_route_adjacency_filters_to_show_operators(tmp_path):
+    _, tt = databases(tmp_path)
+    tt.execute("ALTER TABLE trips ADD COLUMN route_id TEXT")
+    tt.execute("ALTER TABLE stop_times ADD COLUMN stop_id TEXT")
+    tt.execute("CREATE TABLE routes (route_id TEXT, agency_id TEXT, route_short_name TEXT)")
+    tt.execute("CREATE TABLE agency (agency_id TEXT, agency_noc TEXT)")
+    tt.execute("CREATE TABLE stops (stop_id TEXT, stop_code TEXT, stop_name TEXT)")
+    tt.execute("INSERT INTO agency VALUES ('OP', 'FBRI'), ('OP_NATX', 'NATX')")
+    tt.execute("INSERT INTO routes VALUES ('R43', 'OP', '43'), ('RN', 'OP_NATX', '500')")
+    for code in ("S5", "S9", "N1", "N2"):
+        tt.execute("INSERT INTO stops VALUES (?,?,?)", (code, code, f"Stop {code}"))
+    tt.execute("INSERT INTO trips (trip_id, direction_id, route_id) VALUES ('F1', 0, 'R43')")
+    for seq, code in enumerate(("S5", "S9"), 1):
+        tt.execute("INSERT INTO stop_times VALUES ('F1', ?, 1, ?)", (seq, code))
+    tt.execute("INSERT INTO trips (trip_id, direction_id, route_id) VALUES ('NT1', 0, 'RN')")
+    for seq, code in enumerate(("N1", "N2"), 1):
+        tt.execute("INSERT INTO stop_times VALUES ('NT1', ?, 1, ?)", (seq, code))
+    tt.commit()
+
+    spy = _SpyTimetable(tt)
+    accepted = segment_analysis.route_adjacency(
+        spy, {("FBRI", "43", "S5", "S9"), ("NATX", "500", "N1", "N2")})
+    assert accepted == {("FBRI", "43", "S5", "S9"): 0}
+    join_queries = [(sql, rows) for sql, _, rows in spy.queries if "stop_times" in sql]
+    assert len(join_queries) == 1
+    join_rows = join_queries[0][1]
+    assert any(r[0] == "FBRI" for r in join_rows)
+    assert all(r[0] != "NATX" for r in join_rows)
+
+    spy_natx = _SpyTimetable(tt)
+    assert segment_analysis.route_adjacency(spy_natx, {("NATX", "500", "N1", "N2")}) == {}
+    assert not any("stop_times" in sql for sql, _, _ in spy_natx.queries)
+
+
+def test_segment_analysis_imports_as_package_or_module(tmp_path):
+    import os
+    import subprocess
+    repo = PIPELINE.parent
+    env_root = {**os.environ, "PYTHONPATH": str(repo)}
+    subprocess.run(
+        [sys.executable, "-c", "import pipeline.segment_analysis as m; assert m.SHOW_OPERATORS"],
+        check=True, env=env_root, cwd=tmp_path,
+    )
+    env_pipe = {**os.environ, "PYTHONPATH": str(PIPELINE)}
+    subprocess.run(
+        [sys.executable, "-c", "import segment_analysis as m; assert m.SHOW_OPERATORS"],
+        check=True, env=env_pipe, cwd=tmp_path,
+    )
+

@@ -8,8 +8,9 @@ from types import SimpleNamespace
 PIPELINE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PIPELINE))
 
-import build_timetable as builder
-from build_timetable import (
+import build_timetable as builder  # noqa: E402
+import build_timetable_weca as weca  # noqa: E402
+from build_timetable import (  # noqa: E402
     EXPECTED_FBRI,
     finalize_static_database,
     main,
@@ -232,3 +233,63 @@ def test_quality_failure_log_names_the_failing_check_before_any_size_detail():
     assert len(agreement["failures"]) == 10 and "sample" not in agreement
     assert summary["duplicate_active_schedules"]["passed"] is True
     assert len(json.dumps(summary)) < 2000
+
+
+def test_gtfs_csv_loader_excludes_unknown_and_injected_columns(tmp_path):
+    import pytest
+
+    conn = sqlite3.connect(":memory:")
+    weca.create_tables(conn)
+
+    routes_csv = tmp_path / "routes.txt"
+    routes_csv.write_text(
+        'route_id,agency_id,route_short_name,unknown_extra,"route_id, route_short_name) --"\n'
+        "R1,A,1,ignored,injected\n",
+        encoding="utf-8",
+    )
+    loaded = weca.load_csv_filtered(conn, "routes", routes_csv)
+    assert loaded == 1
+    assert conn.execute(
+        "SELECT route_id, agency_id, route_short_name FROM routes"
+    ).fetchall() == [("R1", "A", "1")]
+
+    bad_only = tmp_path / "bad_routes.txt"
+    bad_only.write_text(
+        '"route_id) VALUES (\'x\'); --"\nR2\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="no recognised columns"):
+        weca.load_csv_filtered(conn, "routes", bad_only)
+
+    with pytest.raises(ValueError, match="unexpected GTFS table"):
+        weca.load_csv_filtered(conn, "routes; DROP TABLE routes; --", routes_csv)
+    conn.close()
+
+
+def test_stop_times_loader_ignores_extra_comma_none_key_and_injected_columns(tmp_path):
+    import pytest
+
+    conn = sqlite3.connect(":memory:")
+    weca.create_tables(conn)
+
+    stop_times_csv = tmp_path / "stop_times.txt"
+    stop_times_csv.write_text(
+        'trip_id,stop_id,stop_sequence,unknown_col,"bad) --"\n'
+        "T1,S1,1,extra,inj,trailing_value_without_header\n",
+        encoding="utf-8",
+    )
+    loaded, stops = weca.load_stop_times_filtered(conn, stop_times_csv, {"T1"})
+    assert loaded == 1
+    assert stops == {"S1"}
+    assert conn.execute(
+        "SELECT trip_id, stop_id, stop_sequence FROM stop_times"
+    ).fetchall() == [("T1", "S1", 1)]
+
+    bad_stop_times = tmp_path / "bad_stop_times.txt"
+    bad_stop_times.write_text('"x) VALUES (1); --"\n1\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="no recognised columns"):
+        weca.load_stop_times_filtered(conn, bad_stop_times, {"T1"})
+
+    with pytest.raises(ValueError, match="unexpected filter column"):
+        weca.load_csv_filtered(conn, "stop_times", stop_times_csv, {"T1"}, "bad) --")
+    conn.close()
