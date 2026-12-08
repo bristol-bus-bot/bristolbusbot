@@ -35,9 +35,10 @@ export function hourSummary(cells, kind) {
     return `${when} it's least punctual from ${hourLabel(worst.hour)} (${inTen(worst.on, worst.total)} on time) and most punctual from ${hourLabel(best.hour)} (${inTen(best.on, best.total)}).`;
 }
 
-export function cellLevel(cell) {
+export function cellLevel(cell, targetPct = 87) {
     if (!cell.total) return 'none';
-    return cell.pct >= 80 ? 'good' : cell.pct >= 60 ? 'ok' : 'bad';
+    const target = Number.isFinite(targetPct) ? targetPct : 87;
+    return cell.pct >= target ? 'good' : cell.pct >= target - 25 ? 'ok' : 'bad';
 }
 
 export function cellText(cell) {
@@ -45,16 +46,19 @@ export function cellText(cell) {
     return `${hourLabel(cell.hour)}: ${inTen(cell.on, cell.total)} on time, ${cell.late} late, ${cell.early} early, from ${cell.total} readings${cell.low ? ' (too few to rely on)' : ''}`;
 }
 
-// Three separate numbers, never added together into "cancelled".
+// Separate numbers, never added together into "cancelled".
 export function journeyLines(entry, dutyChecked) {
     if (!entry || !entry.total?.[0]) return [];
-    const [timetabled, seen, likely] = entry.total;
-    const unseen = Math.max(0, timetabled - seen - (dutyChecked ? likely : 0));
+    const [timetabled, seen, likely = 0, elsewhere = 0] = entry.total;
+    const other = dutyChecked ? (elsewhere || 0) : 0;
+    const unseen = Math.max(0, timetabled - seen - (dutyChecked ? (likely || 0) : 0) - other);
     const lines = [
         `${timetabled.toLocaleString()} journeys were timetabled. We saw ${seen.toLocaleString()} of them running (${inHundred(seen, timetabled)}).`,
     ];
     if (dutyChecked && likely)
         lines.push(`${likely.toLocaleString()} very likely didn't run: the same bus was tracked on the journey before and the journey after, but not on this one.`);
+    if (dutyChecked && other)
+        lines.push(`${other.toLocaleString()} weren't seen while the bus due to run them was tracked on another journey (an estimate).`);
     lines.push(`We didn't see the other ${unseen.toLocaleString()}. That could be a cancellation or a bus with its tracker off, so we don't count them as cancelled.`);
     const overall = (timetabled - seen) / timetabled;
     const worst = Object.entries(entry.bands || {})
@@ -82,7 +86,7 @@ export function createRouteHoursController(host, fetcher = fetch) {
         const strip = el('ol', { class: 'rh-strip', 'aria-label': `Route ${data.route} on time by hour` },
             cells.map(cell => {
                 const item = el('li', {
-                    class: `rh-cell rh-${cellLevel(cell)}${cell.low ? ' rh-low' : ''}`,
+                    class: `rh-cell rh-${cellLevel(cell, data.target_pct ?? 87)}${cell.low ? ' rh-low' : ''}`,
                     title: cellText(cell), tabindex: 0,
                     onClick: () => { detail.textContent = cellText(cell); },
                     onKeyDown: event => { if (event.key === 'Enter') detail.textContent = cellText(cell); },

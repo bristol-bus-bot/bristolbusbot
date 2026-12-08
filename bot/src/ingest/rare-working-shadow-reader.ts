@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import Database from 'better-sqlite3';
 import { DateTime } from 'luxon';
 import { logAlways } from '../utils/logging.js';
-import { chooseVisitorPosts, type RareWorkingEvent } from '../services/visitor-posts.js';
+import { chooseVisitorPosts, VISITOR_MAX_AGE_DAYS, type RareWorkingEvent } from '../services/visitor-posts.js';
 
 export type VisitorPublisher = (text: string) => Promise<boolean>;
 
@@ -79,11 +79,15 @@ export class RareWorkingShadowReader {
             const postedToday = (this.stateDb.prepare(
                 'SELECT COUNT(*) AS n FROM rare_working_posted WHERE posted_at >= ?')
                 .get(dayStart) as { n: number }).n;
+            const lookbackIso = now.minus({ days: VISITOR_MAX_AGE_DAYS + 2 }).toUTC().toISO() ?? '';
+            const postedCutoffIso = now.minus({ days: VISITOR_MAX_AGE_DAYS + 7 }).toUTC().toISO() ?? '';
             const already = new Set((this.stateDb.prepare(
-                'SELECT event_id FROM rare_working_posted').all() as Array<{ event_id: string }>)
+                'SELECT event_id FROM rare_working_posted WHERE posted_at >= ?')
+                .all(postedCutoffIso) as Array<{ event_id: string }>)
                 .map(row => row.event_id));
             const events = (this.stateDb.prepare(
-                'SELECT payload_json FROM rare_working_shadow_seen').all() as Array<{ payload_json: string }>)
+                'SELECT payload_json FROM rare_working_shadow_seen WHERE observed_at >= ?')
+                .all(lookbackIso) as Array<{ payload_json: string }>)
                 .map(row => { try { return JSON.parse(row.payload_json) as RareWorkingEvent; } catch { return null; } })
                 .filter((event): event is RareWorkingEvent => event !== null);
             let posted = 0;
