@@ -9,6 +9,8 @@ Group=@BBB_DEPLOY_USER@
 Environment=BBB_REMOTE_HOME=@BBB_REMOTE_HOME@
 ExecStart=/usr/local/libexec/bbb-aggregate-health
 TimeoutStartSec=2min
+MemoryHigh=96M
+MemoryMax=128M
 UMask=0077
 NoNewPrivileges=yes
 PrivateDevices=yes
