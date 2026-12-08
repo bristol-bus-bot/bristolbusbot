@@ -114,7 +114,8 @@ def parse_utc(value: object, field: str) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
-def atomic_json(path: Path, payload: Mapping[str, object]) -> None:
+def atomic_json(path: Path, payload: Mapping[str, object], *,
+                mode: int = 0o600, gid: int | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o750)
     temporary = path.with_name(f".{path.name}.new-{os.getpid()}")
     try:
@@ -123,7 +124,9 @@ def atomic_json(path: Path, payload: Mapping[str, object]) -> None:
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(temporary, 0o600)
+        os.chmod(temporary, mode)
+        if gid is not None and hasattr(os, "geteuid") and os.geteuid() == 0:
+            os.chown(temporary, 0, gid)
         os.replace(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -554,18 +557,25 @@ def database_key(path: Path) -> dict[str, int]:
 
 
 def save_live_baseline(root: Path, live: Path, validation: dict[str, object],
-                       write_summary: Callable[[Path], None]) -> None:
+                       write_summary: Callable[[Path], None], *,
+                       gid: int | None = None) -> None:
     """Record the live timetable's counts and summary for later comparisons."""
+    effective_gid = gid if gid is not None else root.stat().st_gid
     summary = root / LIVE_SUMMARY
     temporary = root / f".{LIVE_SUMMARY}.new-{os.getpid()}"
-    write_summary(temporary)
-    os.chmod(temporary, 0o640)
-    os.replace(temporary, summary)
+    try:
+        write_summary(temporary)
+        os.chmod(temporary, 0o640)
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            os.chown(temporary, 0, effective_gid)
+        os.replace(temporary, summary)
+    finally:
+        temporary.unlink(missing_ok=True)
     atomic_json(root / LIVE_SUMMARY_RECORD, {
         "database": database_key(live),
         "summary_sha256": sha256_file(summary),
         "validation": validation,
-    })
+    }, mode=0o640, gid=effective_gid)
 
 
 def live_baseline(live: Path, root: Path) -> tuple[dict[str, object], dict[str, object]]:
