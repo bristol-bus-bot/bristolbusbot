@@ -1083,17 +1083,22 @@ def validate_local_timetable(path: Path) -> None:
 
 def deploy_timetable(remote: Remote, source: Path) -> None:
     validate_local_timetable(source)
+    ensure_no_scheduled_heavy_job(remote)
+    started = remote_now(remote)
     remote.run(f"test -f {MARKER} && /usr/local/libexec/bbb-validate-config pipeline")
     upload = PurePosixPath("/var/lib/bristolbusbot/pipeline/.timetable.db.upload")
     remote.upload(source, PurePosixPath(f"{upload}.part"), progress=True)
     digest = sha256_file(source)
-    remote.run(
+    remote.run(low_priority(
         f"test \"$(sha256sum {q(str(upload) + '.part')} | cut -d' ' -f1)\" = {q(digest)} && "
         f"mv -f {q(str(upload) + '.part')} {q(upload)}"
-    )
+    ), timeout=HEAVY_COMMAND_TIMEOUT_SECONDS)
     promoted = False
     try:
-        remote.run("sudo -n /usr/local/sbin/bbb-deploy-control timetable-promote")
+        remote.run(
+            low_priority("sudo -n /usr/local/sbin/bbb-deploy-control timetable-promote"),
+            timeout=HEAVY_COMMAND_TIMEOUT_SECONDS,
+        )
         promoted = True
         for component in ("collector", "site", "bot"):
             restart(remote, component)
@@ -1101,7 +1106,10 @@ def deploy_timetable(remote: Remote, source: Path) -> None:
                 raise RuntimeError(f"{component} rejected the new timetable")
     except Exception:
         if promoted:
-            remote.run("sudo -n /usr/local/sbin/bbb-deploy-control timetable-rollback")
+            remote.run(
+                low_priority("sudo -n /usr/local/sbin/bbb-deploy-control timetable-rollback"),
+                timeout=HEAVY_COMMAND_TIMEOUT_SECONDS,
+            )
             for component in ("collector", "site", "bot"):
                 restart(remote, component)
             recovered = all(wait_healthy(remote, name) for name in ("collector", "site", "bot"))
@@ -1111,6 +1119,7 @@ def deploy_timetable(remote: Remote, source: Path) -> None:
         notify(remote, ":warning: BristolBusBot timetable rejected; previous database restored")
         raise
     log.info("timetable deployed; collector, site and bot are healthy")
+    report_collector_polls(remote, started)
 
 
 def install_payload(workspace: Path, settings: DeploySettings) -> Path:
