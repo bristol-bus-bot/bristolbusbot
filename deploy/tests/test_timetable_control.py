@@ -1,3 +1,4 @@
+import hashlib
 import sqlite3
 import sys
 from datetime import date
@@ -7,6 +8,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import timetable_control
 from timetable_control import EXPECTED_FBRI, paths, promote, rollback, validate
 
 
@@ -227,3 +229,109 @@ def test_accepts_the_shared_stop_time_layout_with_identical_counts(tmp_path):
     connection.close()
     with pytest.raises(RuntimeError, match="idx_pattern_stop_times_seq"):
         validate(converted)
+
+
+def test_promote_with_matching_prevalidation_skips_revalidating(
+        tmp_path, monkeypatch):
+    live, upload, previous, _ = paths(tmp_path)
+    make_timetable(live, latest="20980101")
+    make_timetable(upload, latest="20991231")
+    expected_result = validate(upload)
+    expected_sha = hashlib.sha256(upload.read_bytes()).hexdigest()
+
+    monkeypatch.setattr(
+        timetable_control,
+        "validate",
+        lambda *_args, **_kwargs: pytest.fail("validate() should not run when prevalidated"),
+    )
+
+    result = promote(
+        tmp_path,
+        prevalidated_sha256=expected_sha,
+        prevalidated_result=expected_result,
+    )
+
+    assert result == expected_result
+    assert result is not expected_result
+    assert previous.is_file()
+    assert not upload.exists()
+    assert hashlib.sha256(live.read_bytes()).hexdigest() == expected_sha
+
+
+def test_promote_with_mismatched_prevalidated_sha256_fails_closed(
+        tmp_path, monkeypatch):
+    live, upload, previous, _ = paths(tmp_path)
+    make_timetable(live, latest="20980101")
+    make_timetable(upload, latest="20991231")
+    before_live = live.read_bytes()
+    expected_result = validate(upload)
+
+    monkeypatch.setattr(
+        timetable_control,
+        "validate",
+        lambda *_args, **_kwargs: pytest.fail("validate() must not run on digest mismatch"),
+    )
+
+    with pytest.raises(RuntimeError, match="digest mismatch"):
+        promote(
+            tmp_path,
+            prevalidated_sha256="0" * 64,
+            prevalidated_result=expected_result,
+        )
+
+    assert live.read_bytes() == before_live
+    assert upload.is_file()
+    assert not previous.exists()
+
+
+def test_promote_rejects_symlink_upload_even_with_prevalidation(
+        tmp_path, monkeypatch):
+    live, upload, previous, _ = paths(tmp_path)
+    make_timetable(live, latest="20980101")
+    before_live = live.read_bytes()
+    real = tmp_path / "real.db"
+    make_timetable(real, latest="20991231")
+    expected_result = validate(real)
+    expected_sha = hashlib.sha256(real.read_bytes()).hexdigest()
+    upload.symlink_to(real)
+
+    monkeypatch.setattr(
+        timetable_control,
+        "validate",
+        lambda *_args, **_kwargs: pytest.fail("validate() must not run on symlink"),
+    )
+
+    with pytest.raises(RuntimeError, match="not a regular file"):
+        promote(
+            tmp_path,
+            prevalidated_sha256=expected_sha,
+            prevalidated_result=expected_result,
+        )
+
+    assert live.read_bytes() == before_live
+    assert not previous.exists()
+
+
+def test_cli_promote_without_prevalidation_still_validates(
+        tmp_path, monkeypatch):
+    live, upload, previous, _ = paths(tmp_path)
+    make_timetable(live, latest="20980101")
+    make_timetable(upload, latest="20991231")
+    expected_sha = hashlib.sha256(upload.read_bytes()).hexdigest()
+    original_validate = timetable_control.validate
+    original_promote = timetable_control.promote
+    validated_paths = []
+
+    def tracking_validate(path, **kwargs):
+        validated_paths.append(path)
+        return original_validate(path, **kwargs)
+
+    monkeypatch.setattr(timetable_control, "validate", tracking_validate)
+    monkeypatch.setattr(
+        timetable_control, "promote", lambda: original_promote(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["bbb-timetable-control", "promote"])
+
+    assert timetable_control.main() == 0
+    assert validated_paths == [upload]
+    assert previous.is_file()
+    assert hashlib.sha256(live.read_bytes()).hexdigest() == expected_sha
