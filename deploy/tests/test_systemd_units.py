@@ -512,7 +512,7 @@ def test_blurb_generation_is_bounded_and_published_after_its_checks():
     ):
         assert setting in generation
     # Daily, for new buses only; the batch is approved by its checks.
-    assert "OnCalendar=*-*-* 01:30:00" in timer
+    assert "OnCalendar=*-*-* 00:15:00 UTC" in timer
     assert "OnSuccess=" not in generation
     for setting in (
         "User=root",
@@ -528,7 +528,7 @@ def test_blurb_generation_is_bounded_and_published_after_its_checks():
         assert setting in promotion
     # Published 15 minutes after generation, by the root-only promotion.
     promote_timer = (SYSTEMD / "bbb-blurb-promote.timer").read_text(encoding="utf-8")
-    assert "OnCalendar=*-*-* 01:45:00" in promote_timer
+    assert "OnCalendar=*-*-* 00:30:00 UTC" in promote_timer
     assert "Unit=bbb-blurb-promote.service" in promote_timer
 
 
