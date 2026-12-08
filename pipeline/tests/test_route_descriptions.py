@@ -81,3 +81,35 @@ def test_same_named_ends_with_one_unknown_town_read_as_from():
     assert route_descriptions.describe_pattern(
         [("BUS", "Bus Station"), ("CLIF", "Clifton Down"), ("FARAWAY", "Bus Station")], TOWNS
     ) == "From Bus Station (Bristol), via Clifton"
+
+
+class _SpyTimetable:
+    def __init__(self, conn):
+        self._conn = conn
+        self.queries = []
+
+    def execute(self, sql, params=()):
+        rows = self._conn.execute(sql, params).fetchall()
+        self.queries.append((sql, list(params), rows))
+        return iter(rows)
+
+
+def test_build_skips_non_audited_operators():
+    tt = timetable([("t1", "X6", 0, ["BUS", "CLIF", "SIX"])])
+    tt.execute("INSERT INTO agency VALUES ('B', 'NATX')")
+    tt.execute("INSERT INTO routes VALUES ('500', 'B', '500')")
+    tt.execute("INSERT INTO trips VALUES ('tn1', '500', 0)")
+    for seq, code in enumerate(("BUS", "SIX")):
+        tt.execute("INSERT INTO stop_times VALUES ('tn1', ?, ?, 1)", (code, seq))
+    tt.commit()
+
+    spy = _SpyTimetable(tt)
+    out = route_descriptions.build(spy, towns=TOWNS)
+    assert ("FBRI", "X6") in out
+    assert ("NATX", "500") not in out
+    join_queries = [(sql, rows) for sql, _, rows in spy.queries if "stop_times" in sql]
+    assert len(join_queries) == 1
+    join_rows = join_queries[0][1]
+    assert any(r[1] == "FBRI" for r in join_rows)
+    assert all(r[1] != "NATX" for r in join_rows)
+

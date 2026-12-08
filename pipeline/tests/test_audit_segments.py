@@ -154,3 +154,43 @@ def test_build_excludes_preexisting_unaudited_rows(tmp_path):
     assert "FAL SDVN" not in out["ALL"]["routes"]
     assert list(out["ALL"]["routes"]) == ["1"]
     assert [w["route"] for w in out["ALL"]["worst"]] == ["1"]
+
+
+class _SpyTimetable:
+    def __init__(self, conn):
+        self._conn = conn
+        self.queries = []
+
+    def execute(self, sql, params=()):
+        rows = self._conn.execute(sql, params).fetchall()
+        self.queries.append((sql, list(params), rows))
+        return iter(rows)
+
+
+def test_termini_and_names_filters_to_show_operators(tmp_path):
+    _, tt = database(tmp_path)
+    tt.execute("INSERT INTO agency VALUES ('OP_NATX', 'NATX')")
+    tt.execute("INSERT INTO routes VALUES ('RN', 'OP_NATX', '500')")
+    tt.execute("INSERT INTO stops VALUES ('D', 'D', 'Coach Bay')")
+    tt.execute("INSERT INTO trips VALUES ('T1', 'R1', 0)")
+    for seq, code in enumerate("ABC", 1):
+        tt.execute("INSERT INTO stop_times VALUES ('T1', ?, ?, 1)", (seq, code))
+    tt.execute("INSERT INTO trips VALUES ('TN1', 'RN', 0)")
+    for seq, code in enumerate(("A", "D"), 1):
+        tt.execute("INSERT INTO stop_times VALUES ('TN1', ?, ?, 1)", (seq, code))
+    tt.commit()
+
+    spy = _SpyTimetable(tt)
+    termini, names = audit_segments._termini_and_names(spy, {("FBRI", "1"), ("NATX", "500")})
+    assert termini == {("FBRI", "1", 0): {"C"}}
+    assert names["D"] == "Coach Bay"
+    join_queries = [(sql, rows) for sql, _, rows in spy.queries if "stop_times" in sql]
+    assert len(join_queries) == 1
+    join_rows = join_queries[0][1]
+    assert any(r[0] == "FBRI" for r in join_rows)
+    assert all(r[0] != "NATX" for r in join_rows)
+
+    spy_natx = _SpyTimetable(tt)
+    termini_natx, _ = audit_segments._termini_and_names(spy_natx, {("NATX", "500")})
+    assert termini_natx == {}
+    assert not any("stop_times" in sql for sql, _, _ in spy_natx.queries)
