@@ -342,7 +342,7 @@ def test_daily_phone_summary_only_goes_to_an_ntfy_topic(tmp_path, monkeypatch):
     assert not status_digest._post_phone("t", "m", 2)
     conf.write_text("https://example.com/busbot-alerts-abcdefghijkl\n")
     assert not status_digest._post_phone("t", "m", 2)
-    conf.write_text("https://ntfy.sh/busbot-alerts-abcdefghijkl\n")
+    conf.write_text("https://ntfy.sh/busbot-alerts-abcdefghijkl\n")  # scan-secrets: allow (dummy)
     assert status_digest._post_phone("Bus bot: all fine", "m", 2)
     assert sent == [{"topic": "busbot-alerts-abcdefghijkl", "title": "Bus bot: all fine",
                      "message": "m", "priority": 2, "tags": ["bus"]}]
