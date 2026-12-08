@@ -8,6 +8,7 @@ drift from the timetable.
 """
 from __future__ import annotations
 
+import sqlite3
 from collections import Counter, defaultdict
 
 from audit_operators import SHOW_OPERATORS
@@ -89,7 +90,7 @@ def build(timetable, audit_conn=None, towns: dict[str, str] | None = None) -> di
                 current, stops = (noc, route, int(direction), trip), []
             stops.append((str(code or ""), str(name or "").strip()))
         close()
-    except Exception:  # noqa: BLE001 - descriptions are optional extras
+    except sqlite3.OperationalError:
         return {}
 
     by_route: dict[tuple[str, str], list[tuple[int, Counter]]] = defaultdict(list)

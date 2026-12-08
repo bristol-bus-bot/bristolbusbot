@@ -17,6 +17,7 @@ The figures describe the timetable and the service, not drivers.
 from __future__ import annotations
 
 import json
+import sqlite3
 import statistics
 from collections import defaultdict
 from datetime import datetime
@@ -199,7 +200,7 @@ def build(conn, window, pooled_label, public_route):
             f"SELECT * FROM daily_segment_changes"
             f" WHERE service_date IN ({placeholders}) AND operator IN ({op_ph})",
             [*window, *SHOW_OPERATORS]).fetchall()
-    except Exception:
+    except sqlite3.OperationalError:
         return {}
     stats, meta, weeks = _pool(rows, window)
     towns = stop_places.load()

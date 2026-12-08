@@ -194,3 +194,16 @@ def test_termini_and_names_filters_to_show_operators(tmp_path):
     termini_natx, _ = audit_segments._termini_and_names(spy_natx, {("NATX", "500")})
     assert termini_natx == {}
     assert not any("stop_times" in sql for sql, _, _ in spy_natx.queries)
+
+
+def test_missing_segments_table_returns_empty_but_unexpected_errors_propagate():
+    import pytest
+
+    assert audit_segments.build(sqlite3.connect(":memory:"), WINDOW, "ALL", public_route) == {}
+
+    class BrokenConn:
+        def execute(self, *args, **kwargs):
+            raise RuntimeError("unexpected failure")
+
+    with pytest.raises(RuntimeError, match="unexpected failure"):
+        audit_segments.build(BrokenConn(), WINDOW, "ALL", public_route)

@@ -113,3 +113,16 @@ def test_build_skips_non_audited_operators():
     assert any(r[1] == "FBRI" for r in join_rows)
     assert all(r[1] != "NATX" for r in join_rows)
 
+
+def test_unexpected_errors_inside_route_descriptions_propagate(monkeypatch):
+    import pytest
+
+    tt = timetable([("t1", "X6", 0, ["BUS", "CLIF"])])
+
+    class BrokenSplit:
+        def route(self, *args, **kwargs):
+            raise TypeError("broken split")
+
+    monkeypatch.setattr(route_descriptions.route_split, "RouteSplit", BrokenSplit)
+    with pytest.raises(TypeError, match="broken split"):
+        route_descriptions.build(tt, towns=TOWNS)
