@@ -265,9 +265,11 @@ def _fair_comparison(cur: sqlite3.Cursor, dates: list[str]) -> tuple[dict, dict,
     date_ph = _placeholders(dates)
     op_ph = _placeholders(SHOW_OPERATORS)
     final = _final_column(cur)
+    split = route_split.for_connection(cur.connection)
     rows = cur.execute(
         f"""SELECT operator, vehicle_ref, route, service_date,
                    CAST(substr(scheduled_local, 12, 2) AS INTEGER) AS hour,
+                   MIN(trip_id) AS trip_id, MIN(stop_code) AS stop_code,
                    COUNT(*) AS readings,
                    SUM(CASE WHEN {on_time_sql(final=final)} THEN 1 ELSE 0 END) AS on_time,
                    SUM(CASE WHEN {early_sql(final=final)} THEN 1 ELSE 0 END) AS early
@@ -284,16 +286,20 @@ def _fair_comparison(cur: sqlite3.Cursor, dates: list[str]) -> tuple[dict, dict,
         (*dates, *SHOW_OPERATORS, DISTANCE_GATE_M),
     ).fetchall()
     cells: dict[tuple, list[int]] = {}
+    resolved: list[tuple[sqlite3.Row, str]] = []
     for row in rows:
+        route_name = split.route(
+            row["operator"], row["route"], row["trip_id"], row["stop_code"])
+        resolved.append((row, route_name))
         cell = cells.setdefault(
-            (row["operator"], row["route"], row["service_date"], row["hour"]), [0, 0])
+            (row["operator"], route_name, row["service_date"], row["hour"]), [0, 0])
         cell[0] += int(row["on_time"] or 0)
         cell[1] += int(row["readings"])
     by_vehicle: dict[tuple, list[float]] = {}
     by_route: dict[tuple, list[float]] = {}
     hours: dict[tuple, dict[int, list[int]]] = {}
-    for row in rows:
-        operator, vehicle, route = row["operator"], row["vehicle_ref"], row["route"]
+    for row, route_name in resolved:
+        operator, vehicle = row["operator"], row["vehicle_ref"]
         readings, on_time = int(row["readings"]), int(row["on_time"] or 0)
         early = int(row["early"] or 0)
         if row["hour"] is not None and 0 <= row["hour"] <= 23:
@@ -301,13 +307,13 @@ def _fair_comparison(cur: sqlite3.Cursor, dates: list[str]) -> tuple[dict, dict,
             hour[0] += on_time
             hour[1] += early
             hour[2] += readings - on_time - early
-        cell_on, cell_total = cells[(operator, route, row["service_date"], row["hour"])]
+        cell_on, cell_total = cells[(operator, route_name, row["service_date"], row["hour"])]
         others = cell_total - readings
         if others <= 0:
             continue
         expected = readings * (cell_on - on_time) / others
         for target, key in ((by_vehicle, (operator, vehicle)),
-                            (by_route, (operator, vehicle, route))):
+                            (by_route, (operator, vehicle, route_name))):
             entry = target.setdefault(key, [0.0, 0])
             entry[0] += expected
             entry[1] += readings
@@ -517,7 +523,8 @@ def _working_days(cur: sqlite3.Cursor, dates: list[str],
     if not dates:
         return {}, {}, {}, {}
     rows = cur.execute(
-        f"""SELECT DISTINCT service_date, operator, vehicle_ref, route
+        f"""SELECT service_date, operator, vehicle_ref, route,
+                   MIN(trip_id) AS trip_id, MIN(stop_code) AS stop_code
             FROM timepoint_observations
             WHERE service_date IN ({_placeholders(dates)})
               AND operator IN ({_placeholders(SHOW_OPERATORS)})
@@ -525,14 +532,17 @@ def _working_days(cur: sqlite3.Cursor, dates: list[str],
               AND vehicle_ref IS NOT NULL AND trim(vehicle_ref) != ''
               AND route IS NOT NULL AND trim(route) != ''
               AND observed_delay_s IS NOT NULL
-              AND gps_distance_m IS NOT NULL AND gps_distance_m <= ?""",
+              AND gps_distance_m IS NOT NULL AND gps_distance_m <= ?
+            GROUP BY service_date, operator, vehicle_ref, route""",
         (*dates, *SHOW_OPERATORS, DISTANCE_GATE_M),
     ).fetchall()
+    split = route_split.for_connection(cur.connection)
     recent_set = set(recent)
     vehicle, route, pair, recent_pair = (defaultdict(set) for _ in range(4))
     for row in rows:
         day, operator = row["service_date"], row["operator"]
-        vehicle_ref, route_name = row["vehicle_ref"], row["route"]
+        vehicle_ref = row["vehicle_ref"]
+        route_name = split.route(operator, row["route"], row["trip_id"], row["stop_code"])
         vehicle[(operator, vehicle_ref)].add(day)
         route[(operator, route_name)].add(day)
         pair[(operator, vehicle_ref, route_name)].add(day)
@@ -586,7 +596,9 @@ def _rare_workings(conn: sqlite3.Connection, completed_dates: list[str],
     cur = conn.cursor()
     op_ph = _placeholders(SHOW_OPERATORS)
     candidates = cur.execute(
-        f"""SELECT operator, vehicle_ref, route, COUNT(*) AS readings,
+        f"""SELECT operator, vehicle_ref, route,
+                   MIN(trip_id) AS trip_id, MIN(stop_code) AS stop_code,
+                   COUNT(*) AS readings,
                    COUNT(DISTINCT stop_code) AS points
             FROM timepoint_observations
             WHERE service_date = ? AND operator IN ({op_ph})
@@ -602,6 +614,11 @@ def _rare_workings(conn: sqlite3.Connection, completed_dates: list[str],
          RARE_MIN_READINGS, RARE_MIN_POINTS),
     ).fetchall()
 
+    split = route_split.for_connection(conn)
+    resolved_candidates = [
+        (row, split.route(row["operator"], row["route"], row["trip_id"], row["stop_code"]))
+        for row in candidates
+    ]
     vehicle_days, route_days, pair_days, recent_pair_days = _working_days(
         cur, prior, prior[-RARE_ABSENT_DAYS:])
     profile_slugs = {
@@ -619,10 +636,10 @@ def _rare_workings(conn: sqlite3.Connection, completed_dates: list[str],
         if best is None or (days, route_name) > (best[1], best[0]):
             usual[(operator, vehicle_ref)] = (route_name, days)
     moved = defaultdict(int)
-    for row in candidates:
+    for row, route_name in resolved_candidates:
         home = usual.get((row["operator"], row["vehicle_ref"]))
         if home:
-            moved[(row["operator"], row["route"], home[0])] += 1
+            moved[(row["operator"], route_name, home[0])] += 1
 
     def visitor_check(operator, vehicle_ref, route_name, pair):
         home = usual.get((operator, vehicle_ref))
@@ -642,9 +659,8 @@ def _rare_workings(conn: sqlite3.Connection, completed_dates: list[str],
                             and home[1] >= VISITOR_MIN_USUAL_DAYS)}
 
     accepted = 0
-    for row in candidates:
-        operator, vehicle_ref, route = (
-            row["operator"], row["vehicle_ref"], row["route"])
+    for row, route in resolved_candidates:
+        operator, vehicle_ref = row["operator"], row["vehicle_ref"]
         key = (operator, vehicle_ref, route)
         stats = {
             "vehicle_days": vehicle_days.get((operator, vehicle_ref), 0),
