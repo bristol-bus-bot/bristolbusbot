@@ -48,7 +48,7 @@ export class SystemdWatchdog {
 
 
 /**
- * While event ingest is paused (Christmas Day and Boxing Day have no buses)
+ * While event ingest is paused (Christmas Day has no buses)
  * nothing else reports progress, so the once-a-minute holiday check does.
  * While ingest runs, only completed ingest cycles keep the service alive.
  */
