@@ -706,9 +706,15 @@
       "prompt_hint": "Quote the paper, not a decision; the study was to report in 2025/26.",
       "requirements": [
         {
-          "label": "radical rethink",
+          "label": "radical rethink quote",
           "alternatives": [
-            "radical rethink"
+            "radical rethink is needed on how bus services are funded and operated"
+          ]
+        },
+        {
+          "label": "£500,000 study",
+          "alternatives": [
+            "£500,000"
           ]
         }
       ],
@@ -799,9 +805,22 @@
       "prompt_hint": "A past holiday scheme; describe it in the past tense.",
       "requirements": [
         {
-          "label": "free",
+          "label": "holiday dates",
           "alternatives": [
-            "free"
+            "December 20 to January 4"
+          ]
+        },
+        {
+          "label": "£13.5m Bus Grant",
+          "alternatives": [
+            "£13.5m",
+            "£13.5 million"
+          ]
+        },
+        {
+          "label": "ages 5 to 15",
+          "alternatives": [
+            "aged from five to 15"
           ]
         }
       ],
@@ -891,10 +910,9 @@
       "prompt_hint": "Law since 27 October 2025.",
       "requirements": [
         {
-          "label": "council",
+          "label": "council bus companies",
           "alternatives": [
-            "council",
-            "councils"
+            "local government bus company"
           ]
         }
       ],
@@ -918,13 +936,19 @@
         ]
       },
       "review_due": "2027-01-31",
-      "claim": "Liverpool City Region is bringing its buses under public control as Metro, with St Helens and Wirral due from October 2026 and the rest of the region to follow.",
-      "prompt_hint": "Comparison with another region; check the start before saying it has happened.",
+      "claim": "Liverpool City Region began bringing its buses under public control as Metro in September 2026, starting in St Helens, with the rest of the region to follow.",
+      "prompt_hint": "Comparison with another region; only St Helens had started by late 2026, so check before saying other areas have switched.",
       "requirements": [
         {
-          "label": "Liverpool",
+          "label": "started September 2026",
           "alternatives": [
-            "Liverpool"
+            "commenced operations in September 2026"
+          ]
+        },
+        {
+          "label": "starting in St Helens",
+          "alternatives": [
+            "starting in St Helens"
           ]
         }
       ],
@@ -1089,9 +1113,21 @@
       "prompt_hint": "In April 2026 North Somerset residents backed joining in a consultation; membership needs ministers' approval. Check before saying it has joined.",
       "requirements": [
         {
-          "label": "North Somerset",
+          "label": "three member councils",
           "alternatives": [
-            "North Somerset"
+            "Bristol, South Gloucestershire, and Bath and North East Somerset"
+          ]
+        },
+        {
+          "label": "North Somerset rejected",
+          "alternatives": [
+            "North Somerset council rejected the proposal"
+          ]
+        },
+        {
+          "label": "not yet approved",
+          "alternatives": [
+            "If approved by ministers"
           ]
         }
       ],
@@ -1119,10 +1155,15 @@
       "prompt_hint": "Obstacles named in the authority's own paper, September 2024.",
       "requirements": [
         {
-          "label": "transport executive",
+          "label": "no transport executive",
           "alternatives": [
-            "transport executive",
-            "mass transit"
+            "passenger transport executive"
+          ]
+        },
+        {
+          "label": "no mass transit",
+          "alternatives": [
+            "mass transit system"
           ]
         }
       ],

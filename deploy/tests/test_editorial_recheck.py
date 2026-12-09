@@ -135,13 +135,11 @@ def test_weak_requirements_need_a_person_and_are_never_extended():
     assert recheck.weak_fact(fact(requirements=[{"label": "x", "alternatives": ["radical rethink"]}]))
 
 
-def test_the_live_file_has_the_six_weak_facts_listed_in_the_pull_request():
+def test_the_live_file_has_no_weak_facts():
+    """Every live fact needs a figure, date or 3+ word phrase, or the weekly
+    run can only ever hand it to a person."""
     document = json.loads(CONTEXT_PATH.read_text(encoding="utf-8"))
-    weak = sorted(f["id"] for f in document["facts"] if recheck.weak_fact(f))
-    assert weak == sorted([
-        "bus-services-act-2025-council-companies", "liverpool-metro-franchising-2026",
-        "weca-kids-go-free-christmas-2025", "weca-no-transport-executive-2024",
-        "weca-radical-rethink-2024", "weca-three-of-four-councils"])
+    assert [f["id"] for f in document["facts"] if recheck.weak_fact(f)] == []
 
 
 def test_an_ended_fact_is_not_fetched():
@@ -191,7 +189,7 @@ def test_a_real_run_changes_only_allowed_fields_and_still_validates(tmp_path):
     recheck.guard(before, after)
     results = {o.id: o.result for o in outcomes}
     assert results["bristol-single-fare-2026"] == "verified"
-    assert results["liverpool-metro-franchising-2026"] == "needs_review"
+    assert results["liverpool-metro-franchising-2026"] == "verified"
     single = next(f for f in after["facts"] if f["id"] == "bristol-single-fare-2026")
     assert single["review_due"] == "2026-12-31"
     extended = next(f for f in after["facts"] if f["id"] == "weca-bus-funding-2025-2029")
