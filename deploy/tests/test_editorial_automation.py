@@ -189,3 +189,35 @@ def test_promoter_rolls_back_when_bot_does_not_load_candidate(tmp_path):
     state = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
     assert state["outcome"] == "rolled_back"
     assert state["recovery_healthy"] is True
+
+
+
+def test_fetch_records_a_short_reason_when_github_rate_limits(
+        tmp_path, monkeypatch):
+    import email.message
+    import urllib.error
+
+    import editorial_fetch
+
+    headers = email.message.Message()
+    headers["x-ratelimit-remaining"] = "0"
+
+    class RateLimitedOpener:
+        def open(self, request, timeout):
+            raise urllib.error.HTTPError(
+                editorial_fetch.API_URL, 403, "rate limit", headers, None)
+
+    with pytest.raises(EditorialFetchError) as caught:
+        editorial_fetch.fetch_json(RateLimitedOpener())
+    assert caught.value.reason == "github_rate_limited"
+
+    reason = tmp_path / "editorial-fetch.reason"
+    monkeypatch.setenv("BBB_JOB_REASON_FILE", str(reason))
+
+    def limited():
+        raise EditorialFetchError("limited", "github_rate_limited")
+
+    monkeypatch.setattr(editorial_fetch, "fetch_json", limited)
+    with pytest.raises(EditorialFetchError):
+        editorial_fetch.main(["--root", str(tmp_path)])
+    assert reason.read_text(encoding="utf-8").strip() == "github_rate_limited"
