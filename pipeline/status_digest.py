@@ -828,9 +828,63 @@ def action_line(snapshot: dict, found: list[str]) -> str:
     return "*You need to do:* nothing."
 
 
+# The bot's posting interval, measured from its own recent posts (#163). The
+# last few gaps are used, so a change shows in the next morning's message.
+POSTING_SAMPLE_POSTS = 7
+
+
+def posting_interval_minutes(now: datetime | None = None) -> int | None:
+    """How often the bot is posting now, to the nearest 5 minutes, or None."""
+    now = now or datetime.now(timezone.utc)
+    try:
+        if not BOT_DB.exists():
+            return None
+        conn = sqlite3.connect(f"file:{BOT_DB}?mode=ro", uri=True)
+        try:
+            rows = conn.execute(
+                "SELECT timestamp FROM engagement_analytics "
+                "WHERE post_uri IS NOT NULL ORDER BY id DESC LIMIT 200"
+            ).fetchall()
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error):
+        return None
+    times = []
+    for (value,) in rows:
+        try:
+            moment = datetime.fromisoformat(str(value))
+        except ValueError:
+            continue
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        if timedelta(0) <= now - moment <= timedelta(hours=24):
+            times.append(moment)
+    times = sorted(times)[-POSTING_SAMPLE_POSTS:]
+    gaps = sorted((later - earlier).total_seconds() / 60
+                  for earlier, later in zip(times, times[1:]))
+    if len(gaps) < 3:
+        return None
+    middle = gaps[len(gaps) // 2] if len(gaps) % 2 else (
+        gaps[len(gaps) // 2 - 1] + gaps[len(gaps) // 2]) / 2
+    return max(5, int(5 * round(middle / 5)))
+
+
+def posting_interval_lines(minutes: int | None, previous_state: dict) -> list[str]:
+    """One line when the posting interval is new or has changed, else nothing."""
+    if minutes is None:
+        return []
+    before = previous_state.get("posting_interval_minutes")
+    if before == minutes:
+        return []
+    if isinstance(before, int) and before > 0:
+        return [f"Bot: now posting about every {minutes} minutes (was every {before})."]
+    return [f"Bot: posting about every {minutes} minutes."]
+
+
 def daily_message(snapshot: dict, previous_state: dict | None = None,
                   today: date | None = None,
-                  history: Path | None = None) -> str:
+                  history: Path | None = None,
+                  posting_minutes: int | None = None) -> str:
     """Only what is true today: no fixed text beyond the heading (#141)."""
     today = today or datetime.now(timezone.utc).date()
     previous_state = previous_state or {}
@@ -856,6 +910,7 @@ def daily_message(snapshot: dict, previous_state: dict | None = None,
         *notes,
         *published_description_lines(today, history, since),
         *moving_occasion_lines(today),
+        *posting_interval_lines(posting_minutes, previous_state),
         *([f"Facts due a check: {overdue_count} (oldest due {oldest_due})"]
           if overdue_count > 0 and oldest_due else []),
     ]
@@ -878,7 +933,8 @@ def _size_history(snapshot: dict, previous: dict) -> dict[str, int]:
     return dict(sorted(history.items())[-35:])
 
 
-def _write_state(snapshot: dict, previous: dict | None = None) -> None:
+def _write_state(snapshot: dict, previous: dict | None = None,
+                 posting_minutes: int | None = None) -> None:
     previous = previous or {}
     payload = {
         "schema_version": 2,
@@ -888,6 +944,9 @@ def _write_state(snapshot: dict, previous: dict | None = None) -> None:
         "counts": standing_counts(snapshot),
         "timetable_bytes": _size_history(snapshot, previous),
     }
+    minutes = posting_minutes or previous.get("posting_interval_minutes")
+    if isinstance(minutes, int) and minutes > 0:
+        payload["posting_interval_minutes"] = minutes
     DAILY_STATE.parent.mkdir(parents=True, exist_ok=True)
     temporary = DAILY_STATE.with_name(DAILY_STATE.name + ".tmp")
     temporary.write_text(json.dumps(payload, sort_keys=True) + "\n",
@@ -901,11 +960,12 @@ def main() -> None:
         previous = _read_json(DAILY_STATE)
     except (OSError, json.JSONDecodeError, ValueError):
         previous = {}
-    message = daily_message(snapshot, previous)
+    posting_minutes = posting_interval_minutes()
+    message = daily_message(snapshot, previous, posting_minutes=posting_minutes)
     if _post_phone(*phone_summary(snapshot)):
         print("daily phone summary sent")
     if _post(message):
-        _write_state(snapshot, previous)
+        _write_state(snapshot, previous, posting_minutes)
         print("daily update posted")
 
 
