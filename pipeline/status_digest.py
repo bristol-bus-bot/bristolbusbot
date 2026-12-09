@@ -789,6 +789,36 @@ def moving_occasion_lines(today: date | None = None,
             "Ask Claude to add them, checked against a source."]
 
 
+FACT_CHECK_WORDS = {
+    "unverified": "its source no longer shows it",
+    "unfetchable": "its source could not be read",
+    "needs_review": "it is too vague to check automatically, so it needs a person",
+}
+
+
+def fact_check_lines(today: date | None = None, path: Path | None = None) -> list[str]:
+    """One line per live fact the weekly re-check (planning #170) could not
+    verify. It still retires on its own review date; nothing else happens."""
+    today = today or date.today()
+    try:
+        document = json.loads((path or EDITORIAL_CONTEXT).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    lines = []
+    for item in document.get("facts", []) if isinstance(document, dict) else []:
+        fact = _dict(item)
+        words = FACT_CHECK_WORDS.get(_dict(fact.get("verification")).get("result"))
+        due = _day(fact.get("review_due"))
+        try:
+            live = date.fromisoformat(str(fact.get("review_due"))) >= today
+        except ValueError:
+            live = False
+        if words and due and live:
+            lines.append(f"Fact {fact.get('id')} was not re-checked: {words}. "
+                         f"It retires on {due}.")
+    return lines
+
+
 def published_description_lines(today: date | None = None,
                                 history: Path | None = None,
                                 since: datetime | None = None) -> list[str]:
@@ -910,6 +940,7 @@ def daily_message(snapshot: dict, previous_state: dict | None = None,
         *notes,
         *published_description_lines(today, history, since),
         *moving_occasion_lines(today),
+        *fact_check_lines(today),
         *posting_interval_lines(posting_minutes, previous_state),
         *([f"Facts due a check: {overdue_count} (oldest due {oldest_due})"]
           if overdue_count > 0 and oldest_due else []),

@@ -32,9 +32,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false  # CI never pushes
+          fetch-depth: 2   # the facts-auto guard compares with the base parent
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
+      # Planning #170: an automatic fact refresh may change only review dates
+      # and evidence. This runs inside a required job, so a rejection blocks
+      # the merge.
+      - name: facts-auto guard
+        if: >-
+          github.event_name == 'pull_request' &&
+          (startsWith(github.head_ref, 'facts-auto/') ||
+           contains(github.event.pull_request.labels.*.name, 'facts-auto'))
+        run: |
+          base=$(git rev-parse HEAD^1)
+          git show "$base:bot/data/editorial-context.json" > "$RUNNER_TEMP/facts-base.json"
+          args=()
+          while IFS= read -r path; do args+=(--changed-file "$path"); done \
+            < <(git diff --name-only "$base" HEAD)
+          python deploy/editorial_recheck.py guard \
+            --base "$RUNNER_TEMP/facts-base.json" \
+            --head bot/data/editorial-context.json "${args[@]}"
       - run: python -m compileall -q site pipeline collector deploy social
       - run: pip install -e "collector[dev]" -e "site[dev]" -r pipeline/requirements-test.txt flask paramiko
       - run: python -m pytest collector -q
