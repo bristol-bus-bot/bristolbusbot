@@ -595,3 +595,81 @@ def test_healthy_no_change_verification_avoids_holiday_freeze_staleness_alert():
     assert any("last updated 11 days ago (22 Dec)" in line
                for line in status_digest.problems(failed, today))
 
+
+
+def _posts_database(tmp_path, times, failed=()):
+    database = tmp_path / "app_data.db"
+    connection = sqlite3.connect(database)
+    connection.execute(
+        "CREATE TABLE engagement_analytics "
+        "(id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT, post_uri TEXT)")
+    connection.executemany(
+        "INSERT INTO engagement_analytics (timestamp, post_uri) VALUES (?, ?)",
+        [(moment.isoformat(), "at://post") for moment in times]
+        + [(moment.isoformat(), None) for moment in failed])
+    connection.commit()
+    connection.close()
+    return database
+
+
+def test_posting_interval_is_measured_from_the_latest_posts(tmp_path, monkeypatch):
+    from datetime import timedelta, timezone
+    now = datetime(2027, 1, 1, 8, 0, tzinfo=timezone.utc)
+    # 20-minute posts until midnight, then 30-minute posts: the latest win.
+    older = [now - timedelta(hours=8) - timedelta(minutes=20 * n) for n in range(40)]
+    newer = [now - timedelta(minutes=30 * n) for n in range(16)]
+    monkeypatch.setattr(status_digest, "BOT_DB", _posts_database(tmp_path, older + newer))
+    assert status_digest.posting_interval_minutes(now) == 30
+
+
+def test_posting_interval_ignores_failed_posts_and_one_skipped_slot(tmp_path, monkeypatch):
+    from datetime import timedelta, timezone
+    now = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
+    times = [now - timedelta(minutes=20 * n) for n in range(12) if n != 3]
+    failed = [now - timedelta(minutes=20 * n + 7) for n in range(12)]
+    database = _posts_database(tmp_path, times, failed)
+    monkeypatch.setattr(status_digest, "BOT_DB", database)
+    assert status_digest.posting_interval_minutes(now) == 20
+
+
+def test_posting_interval_is_unknown_without_enough_recent_posts(tmp_path, monkeypatch):
+    from datetime import timedelta, timezone
+    now = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
+    stale = [now - timedelta(days=3, minutes=20 * n) for n in range(10)]
+    monkeypatch.setattr(status_digest, "BOT_DB", _posts_database(tmp_path, stale))
+    assert status_digest.posting_interval_minutes(now) is None
+    monkeypatch.setattr(status_digest, "BOT_DB", tmp_path / "missing.db")
+    assert status_digest.posting_interval_minutes(now) is None
+
+
+def test_posting_interval_line_appears_only_when_it_changes():
+    lines = status_digest.posting_interval_lines
+    assert lines(30, {"posting_interval_minutes": 20}) == [
+        "Bot: now posting about every 30 minutes (was every 20)."]
+    assert lines(20, {}) == ["Bot: posting about every 20 minutes."]
+    assert lines(30, {"posting_interval_minutes": 30}) == []
+    assert lines(None, {"posting_interval_minutes": 20}) == []
+
+
+def test_daily_message_shows_the_posting_switch_under_today(monkeypatch, tmp_path):
+    monkeypatch.setattr(status_digest, "_current_release_fingerprints", lambda: {})
+    snapshot = quiet_snapshot()
+    state = {**quiet_state(snapshot), "posting_interval_minutes": 20}
+    message = status_digest.daily_message(snapshot, state, date(2027, 1, 2),
+                                          tmp_path, posting_minutes=30)
+    assert "- Bot: now posting about every 30 minutes (was every 20)." in message
+    unchanged = status_digest.daily_message(snapshot, state, date(2027, 1, 2),
+                                            tmp_path, posting_minutes=20)
+    assert "posting about" not in unchanged
+
+
+def test_state_keeps_the_last_known_posting_interval(monkeypatch, tmp_path):
+    monkeypatch.setattr(status_digest, "DAILY_STATE", tmp_path / "state.json")
+    monkeypatch.setattr(status_digest, "_current_release_fingerprints", lambda: {})
+    snapshot = quiet_snapshot()
+    status_digest._write_state(snapshot, {}, 30)
+    saved = json.loads((tmp_path / "state.json").read_text())
+    assert saved["posting_interval_minutes"] == 30
+    status_digest._write_state(snapshot, saved, None)
+    kept = json.loads((tmp_path / "state.json").read_text())
+    assert kept["posting_interval_minutes"] == 30
