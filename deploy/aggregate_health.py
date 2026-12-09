@@ -934,6 +934,9 @@ def timetable_automation_check() -> tuple[dict, list[str]]:
     return result, sorted(set(issues))
 
 
+EDITORIAL_FETCH_FAILURES_TOLERATED = 1
+
+
 def editorial_refresh_check() -> tuple[dict, list[str]]:
     enabled = subprocess.run(
         ["systemctl", "is-enabled", "bbb-editorial-refresh.timer"],
@@ -952,12 +955,23 @@ def editorial_refresh_check() -> tuple[dict, list[str]]:
                        if last_result == "skipped"
                        else job.get("last_success_at"))
             age_h = age_seconds(last_ok) / 3600 if last_ok else None
+            failures = int(job.get("consecutive_failures") or 0)
             result[name] = {
                 "result": last_result,
                 "last_ok_at": last_ok,
                 "age_hours": round(age_h, 2) if age_h is not None else None,
+                "consecutive_failures": failures,
+                "failure_reason": job.get("failure_reason")
+                or job.get("failure_code"),
             }
-            if last_result == "failure" or age_h is None or age_h > 2:
+            # The fetch runs every 30 minutes and only reads GitHub, so one
+            # failed run (a GitHub blip) heals itself at the next run and the
+            # live information is untouched. Alert from the second failure
+            # in a row, or when there has been no good run for two hours.
+            allowed = EDITORIAL_FETCH_FAILURES_TOLERATED \
+                if name == "editorial-fetch" else 0
+            if (last_result == "failure" and failures > allowed) \
+                    or age_h is None or age_h > 2:
                 issues.append(f"job:{name}")
         except (OSError, json.JSONDecodeError, ValueError) as exc:
             result[name] = {"result": "missing", "error": str(exc)}
@@ -1986,18 +2000,44 @@ def editorial_success_message(attempt: dict[str, object]) -> str:
     ))
 
 
+EDITORIAL_FETCH_REASONS = {
+    "github_rate_limited": (
+        "GitHub refused the download because too many unsigned requests "
+        "came from the Pi's internet address this hour"),
+    "github_unreachable": "GitHub could not be reached after three tries",
+    "github_http_error": "GitHub answered with an error",
+    "validation_failed": (
+        "the approved file on GitHub failed the Pi's safety checks"),
+    "lock_timeout": "another bot information job was still running",
+}
+
+
+def _editorial_job_line(label: str, job: object) -> str:
+    job = job if isinstance(job, dict) else {}
+    result = job.get("result")
+    good = _display_time(job.get("last_ok_at")) if job.get("last_ok_at") \
+        else "never"
+    if result == "failure":
+        failures = job.get("consecutive_failures") or 1
+        reason = EDITORIAL_FETCH_REASONS.get(
+            str(job.get("failure_reason")), "see the job's journal")
+        return (f"{label}: failed {failures} time(s) in a row ({reason}); "
+                f"last good run {good}")
+    if result in {"success", "skipped"}:
+        return f"{label}: working; last good run {good}"
+    return f"{label}: {result or 'no record'}; last good run {good}"
+
+
 def editorial_failure_message(refresh: dict[str, object]) -> str:
     attempt = refresh.get("last_attempt")
     attempt = attempt if isinstance(attempt, dict) else {}
-    fetch = refresh.get("editorial-fetch")
-    promote = refresh.get("editorial-promote")
     return "\n".join((
         ":rotating_light: *Bot information refresh failed*",
         f"When checked: {_display_time(utcnow().isoformat())}",
-        f"Fetch: {fetch}",
-        f"Promotion: {promote}",
-        f"Last outcome: {attempt.get('outcome', 'unknown')}",
-        f"Reason: {str(attempt.get('error') or 'See the recorded job and journal')[:300]}",
+        _editorial_job_line("Download from GitHub", refresh.get("editorial-fetch")),
+        _editorial_job_line("Install on the bot", refresh.get("editorial-promote")),
+        f"Last install outcome: {attempt.get('outcome', 'unknown')}",
+        f"Reason: {str(attempt.get('error') or 'See the lines above')[:300]}",
         "Safety: the previously approved information remains live; "
         "an unvalidated or unhealthy update was not accepted.",
     ))

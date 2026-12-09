@@ -33,6 +33,29 @@ MAX_API_BYTES = 512 * 1024
 class EditorialFetchError(RuntimeError):
     """The repository response could not become a safe candidate."""
 
+    def __init__(self, message: str, reason: str = "fetch_rejected") -> None:
+        super().__init__(message)
+        # A short code for the job record and Slack, never free text.
+        self.reason = reason
+
+
+def write_reason(reason: str) -> None:
+    """Leave the failure code for bbb-run-recorded-job to record (#141)."""
+    target = os.environ.get("BBB_JOB_REASON_FILE")
+    if not target:
+        return
+    try:
+        Path(target).write_text(reason + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _rate_limited(exc: urllib.error.HTTPError) -> bool:
+    headers = exc.headers
+    return exc.code == 429 or (
+        exc.code == 403 and headers is not None
+        and headers.get("x-ratelimit-remaining") == "0")
+
 
 def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -83,15 +106,22 @@ def fetch_json(opener=None) -> dict:
             if exc.code in {429, 500, 502, 503, 504} and attempt < 3:
                 time.sleep(2 ** (attempt - 1))
                 continue
+            if _rate_limited(exc):
+                raise EditorialFetchError(
+                    "GitHub refused the request: the hourly limit for "
+                    "unsigned requests from this address was used up",
+                    "github_rate_limited") from exc
             raise EditorialFetchError(
-                f"GitHub contents API returned HTTP {exc.code}") from exc
+                f"GitHub contents API returned HTTP {exc.code}",
+                "github_http_error") from exc
         except (urllib.error.URLError, TimeoutError, OSError,
                 json.JSONDecodeError) as exc:
             if attempt < 3:
                 time.sleep(2 ** (attempt - 1))
                 continue
             raise EditorialFetchError(
-                "GitHub contents API could not be read after three attempts") from exc
+                "GitHub contents API could not be read after three attempts",
+                "github_unreachable") from exc
     raise AssertionError("unreachable")
 
 
@@ -125,7 +155,9 @@ def stage(root: Path, value: dict) -> dict:
     try:
         _, summary = validate_bytes(raw)
     except EditorialValidationError as exc:
-        raise EditorialFetchError(f"editorial validation failed: {exc}") from exc
+        raise EditorialFetchError(
+            f"editorial validation failed: {exc}",
+            "validation_failed") from exc
     candidate = root / "incoming" / "editorial-context.json"
     metadata = root / "incoming" / "metadata.json"
     atomic_bytes(candidate, raw)
@@ -149,7 +181,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=EDITORIAL_ROOT)
     args = parser.parse_args(argv)
-    record = stage(args.root, fetch_json())
+    try:
+        record = stage(args.root, fetch_json())
+    except EditorialFetchError as exc:
+        write_reason(exc.reason)
+        raise
     print(json.dumps({
         "status": "staged",
         "blob_sha": record["blob_sha"],
