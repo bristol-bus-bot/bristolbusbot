@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en-GB">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="theme-color" content="#123b39">
+<title>Spot-checks</title>
+<link rel="apple-touch-icon" href="/static/icons/apple-touch-icon.png">
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6f4;color:#123b39;font:17px/1.4 system-ui,sans-serif}
+header{background:#123b39;color:white}
+nav,main{max-width:540px;margin:auto;padding:18px}
+nav,.pair{display:flex;align-items:center;justify-content:space-between;gap:12px}
+nav strong{font-size:21px;letter-spacing:-.6px}
+a{color:inherit;font-weight:650;text-underline-offset:4px}
+h1{font-size:27px;line-height:1.15;letter-spacing:-.8px;margin:14px 0}
+p{margin:10px 0}
+small,dt{font-size:14px;color:#476560;font-weight:500;display:block}
+button,input,textarea,article{display:block;padding:14px;width:100%;border:1px solid #cbdad5;
+ border-radius:13px;background:white;color:inherit;font:inherit;margin:10px 0;text-align:left}
+button{cursor:pointer;font-weight:650;min-height:53px;touch-action:manipulation}
+button:active,button:hover{background:#e1f5eb}
+button:disabled{opacity:.55}
+button.link{background:none;border:none;padding:0;margin:0;color:#076c60;min-height:42px;width:auto}
+button.primary,button.primary:hover{background:#09695e;color:white;text-align:center}
+span.route{background:#ffda75;color:#26392f;border-radius:9px;padding:7px;min-width:49px;text-align:center;font-weight:800}
+.grow{flex:1}
+.tag{color:#09695e;font-size:14px;font-weight:700}
+.arrow{font-size:24px;color:#59817b}
+#error{color:#982e22}
+article{overflow-wrap:anywhere;padding:17px}
+dd{margin:0 0 7px}
+summary{cursor:pointer;font-weight:650;margin:14px 0}
+dl{margin:0}
+button.delete{color:#9c362d}
+[hidden]{display:none}
+</style>
+<body data-root="{{ url_for('reports.home') }}">
+<header><nav><strong>Spot-checks</strong>
+{% block link %}<a href="{{ url_for('reports.saved') }}">My reports</a>{% endblock %}
+</nav></header>
+<main>
+<p id="error" role="alert"></p>
+{% block content %}
+<section id="nearby">
+<h1>Choose a stop</h1>
+<input type="search" id="search" placeholder="Search by stop name or code" aria-label="Search stops">
+<p id="location" aria-live="polite">Finding nearby stops…</p>
+<div id="results"></div>
+<small>Your location stays on this phone.</small>
+</section>
+<section id="board" hidden>
+<button class="link" id="back">‹ Choose another stop</button>
+<h1 id="stop"></h1>
+<small>15 minutes either side of now</small>
+<div id="buses"></div>
+</section>
+<section id="categories" hidden>
+<button class="link" id="change">‹ Choose another bus</button>
+<div id="bus"></div>
+<h1>What happened?</h1>
+{% for category in categories %}<button class="category">{{ category }}</button>{% endfor %}
+</section>
+<section id="saved" hidden>
+<div class="pair"><h1 role="status">✓ Saved</h1><button class="link delete" id="undo">Undo</button></div>
+<article id="receipt"></article>
+<label for="note">Optional note</label>
+<textarea id="note" rows="3" maxlength="200" placeholder="Up to 200 characters"></textarea>
+<button class="primary" id="add">Save note</button>
+<button class="link" id="again">Choose another stop</button>
+</section>
+{% endblock %}
+</main>
+<script src="{{ url_for('reports.script') }}" defer></script>
+</body></html>

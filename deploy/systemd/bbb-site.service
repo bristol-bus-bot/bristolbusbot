@@ -33,7 +33,8 @@ MemoryAccounting=yes
 TasksAccounting=yes
 CPUWeight=100
 
-# The site only reads its code/config, durable fleet data and databases.
+# All data except the private reports directory stays read-only.
+ReadWritePaths=/var/lib/bristolbusbot/reports
 NoNewPrivileges=yes
 PrivateDevices=yes
 PrivateTmp=yes
