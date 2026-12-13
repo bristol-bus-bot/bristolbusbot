@@ -83,10 +83,36 @@ def register(app):
     def private():
         return request.path == prefix or request.path.startswith(prefix + "/")
 
-    @app.get(prefix + "/setup")
+    setup_path = prefix + "/setup"
+
+    @app.route(setup_path, methods=["GET", "POST"])
     def setup_phone():
         try:
-            return _pair(token, prefix)
+            if request.method == "POST":
+                # A same-site tap proves this browser accepted the temporary
+                # cookie before we spend the one-time link.
+                challenge = request.cookies.get("pairing", "")
+                proof = request.form.get("trust", "")
+                if not challenge or not hmac.compare_digest(_hash(challenge).encode(), proof.encode()):
+                    abort(404)
+                response = _pair(token, prefix)
+                response.delete_cookie("pairing", path=setup_path, secure=True,
+                                       httponly=True, samesite="Strict")
+                return response
+
+            # Preview fetches must never claim the phone or create a database.
+            if PATH.exists():
+                with _read() as conn:
+                    if conn.execute("SELECT 1 FROM phones WHERE setup=?", (_hash(token),)).fetchone():
+                        abort(404)
+            challenge = secrets.token_hex(32)
+            response = app.make_response(render_template("trust_phone.html", proof=_hash(challenge)))
+            response.set_cookie("pairing", challenge, path=setup_path, max_age=600,
+                                secure=True, httponly=True, samesite="Strict")
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; "
+                "form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+            return response
         except (OSError, sqlite3.Error):
             return FAILURE, 503
 
@@ -96,9 +122,10 @@ def register(app):
         # cannot reveal which private endpoints exist.
         if not private():
             return
-        if request.path == prefix + "/setup":
+        if request.path == setup_path:
             supplied = request.args.get("token", "")
-            if request.method != "GET" or not hmac.compare_digest(supplied.encode(), token.encode()):
+            if request.method not in ("GET", "HEAD", "POST") or not hmac.compare_digest(
+                    supplied.encode(), token.encode()):
                 abort(404)
             return
         cookie = request.cookies.get("phone", "")
