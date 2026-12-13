@@ -11,6 +11,7 @@ import shutil
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 
 from flask import (Blueprint, Response, abort, current_app, jsonify, redirect,
@@ -167,9 +168,26 @@ def script():
     return send_from_directory(current_app.template_folder, "phone.js", conditional=False)
 
 
+@lru_cache(maxsize=1)
+def _directions():
+    labels = {
+        "N": "Northbound", "NE": "North-eastbound", "E": "Eastbound", "SE": "South-eastbound",
+        "S": "Southbound", "SW": "South-westbound", "W": "Westbound", "NW": "North-westbound",
+    }
+    path = Path(__file__).resolve().parents[1] / "data/stop_bearings.json"
+    try:
+        groups = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {code: labels[bearing] for bearing, codes in groups.items()
+            if bearing in labels for code in codes}
+
+
 @bp.get("/stops")
 def stops():
-    return jsonify([[s["stop_code"], s["common_name"], s["latitude"], s["longitude"]]
+    directions = _directions()
+    return jsonify([[s["stop_code"], s["common_name"], s["latitude"], s["longitude"],
+                     directions.get((s["stop_code"] or "").lower(), "")]
                     for s in all_stops(db.gtfs())])
 
 
@@ -247,7 +265,7 @@ def _saved():
 
 @bp.get("/reports")
 def saved():
-    return render_template("report_list.html", rows=_saved())
+    return render_template("report_list.html", rows=_saved(), directions=_directions())
 
 
 @bp.get("/reports.csv")

@@ -61,9 +61,13 @@ function busLabel(bus) {
 let selected, report, undoTimer;
 const categories = document.querySelectorAll('.category');
 
-async function board([code, name]) {
+function stopLabel(name, direction) {
+  return direction ? name + ' · ' + direction : name;
+}
+
+async function board([code, name, , , direction]) {
   show('board');
-  byId('stop').textContent = name;
+  byId('stop').textContent = stopLabel(name, direction);
   const list = byId('buses');
   list.textContent = 'Checking buses…';
   try {
@@ -74,8 +78,8 @@ async function board([code, name]) {
       const button = element('button', '');
       button.append(busLabel(bus));
       button.onclick = () => {
-        selected = bus;
-        byId('bus').replaceChildren(busLabel(bus), element('small', bus.stop_name));
+        selected = {...bus, stopLabel: stopLabel(bus.stop_name, direction)};
+        byId('bus').replaceChildren(busLabel(bus), element('small', selected.stopLabel));
         show('categories');
       };
       list.append(button);
@@ -89,13 +93,16 @@ function locate() {
   let nearest = [], stops = [], message = 'Finding nearby stops…';
   function display() {
     const term = search.value.trim().toLowerCase();
-    const matches = term ? stops.filter(([code,name]) =>
-      (name + ' ' + code).toLowerCase().includes(term)).slice(0, 20) : nearest;
+    const matches = term ? stops.filter(([code, name, , , direction]) =>
+      [name, direction, code].join(' ').toLowerCase().includes(term)).slice(0, 20) : nearest;
     byId('location').textContent = term ? (matches.length ? 'Matching stops' : 'No matching stops') : message;
     byId('results').replaceChildren(...matches.map(stop => {
       const button = element('button', '', 'pair');
       const title = element('span', stop[1], 'grow');
-      title.append(element('small', stop[0]));
+      const detail = element('small', '');
+      if (stop[4]) detail.append(element('span', stop[4] + ' · ', 'tag'));
+      detail.append(stop[0]);
+      title.append(detail);
       button.append(title, element('span', '›', 'arrow'));
       button.onclick = () => board(stop);
       return button;
@@ -132,7 +139,7 @@ if (byId('nearby')) {
         const category = button.textContent;
         const {stop_code: stop, choice, tap} = selected;
         report = await api('/reports', {stop, choice, category, tap});
-        byId('receipt').replaceChildren(busLabel(report.bus), element('p', category), element('small', stop + ' · ' + selected.stop_name));
+        byId('receipt').replaceChildren(busLabel(report.bus), element('p', category), element('small', stop + ' · ' + selected.stopLabel));
         show('saved');
         undoTimer = setTimeout(() => byId('undo').hidden = true, 30000);
       } catch (e) { failed(e); }
