@@ -55,9 +55,15 @@ def _tracking(vehicle, call, scheduled, now):
     passed = (vehicle["stop_sequence"] is not None and
               vehicle["stop_sequence"] > call["stop_sequence"])
     updated = parse_iso_utc(vehicle["updated_at"])
-    if not updated or now - updated > (WINDOW if passed else timedelta(seconds=90)):
+    if not updated or now - updated > WINDOW:
         return None
-    return "passed" if passed else "live"
+    if passed:
+        return "passed"
+    # A quiet tracker is still evidence, but its position isn't current.
+    recorded = parse_iso_utc(vehicle["recorded_at"]) or updated
+    if now - min(updated, recorded) > timedelta(seconds=90):
+        return "last known"
+    return "live"
 
 
 def buses(gtfs, live, fleet, code, now):
@@ -77,6 +83,9 @@ def buses(gtfs, live, fleet, code, now):
         kind = _tracking(vehicle, call, scheduled, now)
         delay = vehicle["delay_seconds"] if kind else None
         due = scheduled + timedelta(seconds=delay or 0)
+        # An old delay must not hide a departure inside the timetable window.
+        if kind == "last known" and abs(now - scheduled) <= WINDOW:
+            due = scheduled
         if abs(now - due) > WINDOW or (not kind and call["pickup_type"] == 1):
             continue
         vehicle = dict(vehicle) if kind else {}

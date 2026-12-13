@@ -76,7 +76,9 @@ def test_snapshot_double_tap_note_and_undo(phone):
     bus, = phone.get(BOARD).json
     assert bus["minutes_since_passed"] == 2 and bus["row_type"] == "passed"
     data = payload(bus)
-    assert phone.post(SAVE, json=data).json == phone.post(SAVE, json=data).json == {"id": 1}
+    saved = phone.post(SAVE, json=data).json
+    assert saved == phone.post(SAVE, json=data).json
+    assert saved["id"] == 1
     with closing(sqlite3.connect(reports.PATH)) as conn:
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
         row, = conn.execute("SELECT received_at, note, evidence FROM reports").fetchall()
@@ -98,6 +100,35 @@ def test_snapshot_double_tap_note_and_undo(phone):
         assert b"Test note" not in phone.get(SAVE + ".csv").data
         assert b"Test note" not in phone.get(SAVE).data
         assert conn.execute("SELECT deleted_at FROM reports").fetchone()[0]
+
+
+def test_quiet_tracker_keeps_evidence_when_tapped(phone, monkeypatch):
+    path = ROOT + "/buses/0100C"
+    monkeypatch.setattr(reports, "_now", lambda: NOW + timedelta(seconds=90))
+    bus = next(row for row in phone.get(path).json if row["fleet_number"] == "30052")
+    assert bus["row_type"] == "live"
+    monkeypatch.setattr(reports, "_now", lambda: NOW + timedelta(seconds=91))
+    receipt = phone.post(SAVE, json=payload(bus)).json
+    assert receipt["bus"]["row_type"] == "last known"
+    assert receipt["bus"]["fleet_number"] == "30052"
+    with closing(sqlite3.connect(reports.PATH)) as conn:
+        evidence = json.loads(conn.execute("SELECT evidence FROM reports").fetchone()[0])
+    assert evidence["row_type"] == "last known"
+    assert evidence["recorded_at"] == NOW.isoformat()
+    assert evidence["vehicle_ref"] == "FBRI-30052"
+    assert (evidence["lat"], evidence["lon"]) == (51.46, -2.589)
+    assert evidence["delay_seconds"] == -120
+    assert evidence["match_tier"] == "fuzzy"
+    assert "last known" in phone.get(SAVE).text
+    assert "FBRI-30052" in phone.get(SAVE + ".csv").text
+
+    def same_call(seconds):
+        monkeypatch.setattr(reports, "_now", lambda: NOW + timedelta(seconds=seconds))
+        return next(row for row in phone.get(path).json if row["choice"] == bus["choice"])
+
+    assert same_call(900)["row_type"] == "last known"
+    expired = same_call(901)
+    assert expired["row_type"] == "scheduled only" and expired["fleet_number"] is None
 
 
 def test_scheduled_only_past_and_midnight(phone, monkeypatch):

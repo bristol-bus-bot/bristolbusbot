@@ -48,6 +48,7 @@ function busLabel(bus) {
   const fleet = bus.fleet_number ? ' · Fleet\u00a0' + bus.fleet_number : '';
   const delay = bus.delay_minutes;
   let status = 'Scheduled only';
+  if (bus.row_type === 'last known') status = 'Last known';
   if (bus.row_type === 'passed') status = bus.minutes_since_passed === null
     ? 'Passed' : 'Passed about ' + bus.minutes_since_passed + 'm ago';
   if (bus.row_type === 'live') status = delay === null
@@ -131,7 +132,7 @@ if (byId('nearby')) {
         const category = button.textContent;
         const {stop_code: stop, choice, tap} = selected;
         report = await api('/reports', {stop, choice, category, tap});
-        byId('receipt').replaceChildren(busLabel(selected), element('p', category), element('small', stop + ' · ' + selected.stop_name));
+        byId('receipt').replaceChildren(busLabel(report.bus), element('p', category), element('small', stop + ' · ' + selected.stop_name));
         show('saved');
         undoTimer = setTimeout(() => byId('undo').hidden = true, 30000);
       } catch (e) { failed(e); }

@@ -150,12 +150,15 @@ def _buses(code, now):
     return reports.buses(db.gtfs(), db.live(), current_app.extensions["bbb_fleet"], code, now)
 
 
-@bp.get("/buses/<code>")
-def buses(code):
+def _summary(bus):
     fields = ("stop_code", "stop_name", "destination", "scheduled", "route", "row_type",
               "fleet_number", "delay_minutes", "delay_seconds", "minutes_since_passed")
-    return jsonify([dict(choice=key, tap=secrets.token_hex(16),
-                         **{field: bus[field] for field in fields})
+    return {field: bus[field] for field in fields}
+
+
+@bp.get("/buses/<code>")
+def buses(code):
+    return jsonify([dict(choice=key, tap=secrets.token_hex(16), **_summary(bus))
                     for key, bus in _buses(code, _now()).items()])
 
 
@@ -180,8 +183,9 @@ def save():
         conn.execute("""INSERT INTO reports(tap,received_at,category,evidence)
                         VALUES (?,?,?,?) ON CONFLICT(tap) DO NOTHING""",
                      (tap, now.isoformat(), category, json.dumps(bus)))
-        report_id = conn.execute("SELECT id FROM reports WHERE tap=?", (tap,)).fetchone()[0]
-    return jsonify(id=report_id)
+        report_id, evidence = conn.execute(
+            "SELECT id, evidence FROM reports WHERE tap=?", (tap,)).fetchone()
+    return jsonify(id=report_id, bus=_summary(json.loads(evidence)))
 
 
 @bp.post("/reports/<int:report_id>/note")
