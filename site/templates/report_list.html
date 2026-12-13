@@ -1,0 +1,24 @@
+{% extends "reports.html" %}
+{% block link %}<a href="{{ url_for('reports.home') }}">Choose a stop</a>{% endblock %}
+{% block content %}
+<div class="pair"><h1>My reports</h1><a href="{{ url_for('reports.download') }}">Download CSV</a></div>
+{% for row in rows %}
+<article>
+<div class="pair"><span class="route">{{ row.route }}</span>
+<strong class="grow">{{ row.destination }}</strong>
+<small>{{ row.scheduled[11:16] }} due</small></div>
+<p><strong>{{ row.category }}</strong><br>{{ row.stop_name }}</p>
+<small>{{ row.received_at[:10] }} · {{ row.received_at[11:19] }} UTC · {{ row.row_type }}</small>
+{% if row.note %}<p>{{ row.note }}</p>{% endif %}
+<p>Fleet {{ row.fleet_number or 'unknown' }} ·
+{% if row.delay_minutes != none %}{{ '%+d'|format(row.delay_minutes) }} min{% else %}No live delay{% endif %}</p>
+<small>Feed time</small>{{ row.recorded_at or 'No live reading' }}
+<p><small>Disruption</small>{{ row.disruption }}</p>
+<details><summary>Matching and journey details</summary>
+<dl>{% for key,value in row.items() if key not in ('id','category','note','disruption','recorded_at','fleet_number','delay_minutes','route','destination','stop_name','row_type') %}
+<dt>{{ key.replace('_',' ')|capitalize }}</dt><dd>{{ value if value != none else '—' }}</dd>
+{% endfor %}</dl></details>
+<button class="link delete" data-id="{{ row.id }}">Delete report</button>
+</article>
+{% else %}<p>No reports yet.</p>{% endfor %}
+{% endblock %}

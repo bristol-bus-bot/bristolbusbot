@@ -6,7 +6,8 @@ from flask import Flask
 
 def register_blueprints(app: Flask) -> None:
     from . import (api_buses, api_departures, api_journeys, api_misc,
-                   api_stops, health, pages)
+                   api_stops, health, pages, reports)
+    reports.register(app)
     app.register_blueprint(pages.bp)
     app.register_blueprint(health.bp)
     app.register_blueprint(api_buses.bp)
