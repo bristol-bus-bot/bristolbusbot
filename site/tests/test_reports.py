@@ -98,6 +98,33 @@ def payload(bus):
                 fleet_number="fake", note="fake", journey_key="fake", disruption="fake")
 
 
+def test_bearing_import_skips_ambiguous_and_inactive_stops(tmp_path):
+    from scripts.stop_bearings import bearings
+
+    source = tmp_path / "stops.csv"
+    source.write_text(
+        "Status,StopType,NaptanCode,Latitude,Longitude,Bearing\n"
+        "active,BCT,abc,51.45,-2.58,W\n"
+        "active,BCT,abc,51.45,-2.58,E\n"
+        "inactive,BCT,old,51.45,-2.58,N\n"
+        "active,BCT,unknown,51.45,-2.58,\n"
+        "active,BCT,North,51.45,-2.58,NE\n", encoding="utf-8")
+    assert bearings([source]) == {"NE": ["north"]}
+
+
+def test_same_name_stops_show_their_own_bearings(phone):
+    with closing(sqlite3.connect(phone.application.config["BBB"].timetable_db)) as gtfs, gtfs:
+        gtfs.executemany("UPDATE stops SET stop_name='Church Road', stop_code=? WHERE stop_id=?",
+                         [("bstgtat", "S1"), ("bstgtdp", "S2")])
+    stops = {row[0]: row for row in phone.get(ROOT + "/stops").json}
+    assert stops["bstgtat"] == ["bstgtat", "Church Road", 51.46, -2.589, "Westbound"]
+    assert stops["bstgtdp"] == ["bstgtdp", "Church Road", 51.455, -2.589, "Eastbound"]
+    assert stops["0100C"][-1] == ""
+    bus, = phone.get(ROOT + "/buses/bstgtdp").json
+    assert phone.post(SAVE, json=payload(bus)).status_code == 200
+    assert "Eastbound" in phone.get(SAVE).text
+
+
 def test_snapshot_double_tap_note_and_undo(phone):
     assert len(phone.get(ROOT + "/stops").json) == 3
     assert phone.get(ROOT).headers["Cache-Control"] == "private, no-store"
