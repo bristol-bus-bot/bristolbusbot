@@ -72,5 +72,5 @@ button.delete{color:#9c362d}
 </section>
 {% endblock %}
 </main>
-<script src="{{ url_for('reports.script') }}" defer></script>
+{% block script %}<script src="{{ url_for('reports.script') }}" defer></script>{% endblock %}
 </body></html>

@@ -38,9 +38,37 @@ def private(app, tmp_path, monkeypatch):
     return create_app(cfg).test_client()
 
 
+def confirmation(browser):
+    page = browser.get(SETUP)
+    assert page.status_code == 200 and "Trust this phone" in page.text
+    assert TOKEN not in page.text and "phone.js" not in page.text
+    assert "form-action 'self'" in page.headers["Content-Security-Policy"]
+    assert page.headers["Cache-Control"] == "private, no-store"
+    assert page.headers["Referrer-Policy"] == "no-referrer"
+    return {"trust": page.text.split('name="trust" value="')[1].split('"')[0]}
+
+
+def test_preview_and_unconfirmed_visits_cannot_claim_phone(private):
+    preview = private.application.test_client()
+    assert preview.head(SETUP).status_code == 200
+    preview_form = confirmation(preview)
+    assert preview.get(ROOT).status_code == 404
+    assert private.post(SETUP, data=preview_form).status_code == 404
+    form = confirmation(private)
+    assert private.post(SETUP, data=preview_form).status_code == 404
+    assert private.post(SETUP).status_code == 404
+    assert private.post(ROOT + "/setup", data=form).status_code == 404
+    assert not reports.PATH.exists()
+    assert private.post(SETUP, data=form).status_code == 303
+    assert private.get(ROOT).status_code == 200
+    assert preview.post(SETUP, data=preview_form).status_code == 404
+    assert preview.get(ROOT).status_code == 404
+    assert private.get_cookie("pairing", path=ROOT + "/setup") is None
+
+
 @pytest.fixture
 def phone(private):
-    response = private.get(SETUP)
+    response = private.post(SETUP, data=confirmation(private))
     assert response.status_code == 303 and response.location == ROOT
     for attribute in ("Path=" + ROOT, "HttpOnly", "SameSite=Strict", "Secure"):
         assert attribute in response.headers["Set-Cookie"]
