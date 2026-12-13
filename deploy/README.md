@@ -42,6 +42,32 @@ render private values only into temporary upload payloads.
 `--refresh-timetable --no-download` reuses the existing local GTFS input.
 `--all` deliberately does not rebuild or replace the timetable.
 
+## How far ahead the deployer checks
+
+Before uploading, the deployer checks the Pi for jobs that share the disk
+lock. A running job or one due now blocks the deployment. For upcoming jobs
+the initial estimates are shown below.
+
+| Operation | Look ahead |
+| --- | ---: |
+| Site or bot | 5 minutes |
+| Collector or pipeline code | 10 minutes |
+| Full release | 20 minutes |
+| Layout installation | 30 minutes |
+| Timetable replacement or refresh, or social release | 60 minutes |
+
+A full release checks 20 minutes ahead before the first upload and checks
+again for each later heavy component using its own window. A tunnel-only
+release and a read-only layout check do not take this lock.
+Use `--dry-run` to see the window without contacting the Pi.
+
+For an emergency, add `--override-schedule` to one deployment command.
+The deployer warns which upcoming jobs could be delayed or skipped. A backup
+can fail immediately if the lock is busy. The override cannot bypass an
+active job, an unreadable schedule, the lock, low priority, health checks,
+rollback or collector poll reporting. It expires when the command ends.
+These estimates do not shorten the one-hour timeout for heavy commands.
+
 ## Python locks
 
 The collector, site and pipeline venvs on the Pi install only what their
