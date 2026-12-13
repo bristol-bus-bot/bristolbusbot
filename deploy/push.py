@@ -758,11 +758,21 @@ SCHEDULE_QUERY = (
 )
 
 
-def jobs_in_the_way(output: str, now_usec: int, units: set[str]) -> list[str]:
+# Planning estimates only. Keep the lock wait and remote timeouts independent.
+SCHEDULE_MINUTES = {
+    "site": 5, "bot": 5, "collector": 10, "pipeline": 10,
+    "all": 20, "layout": 30, "timetable": 60, "social": 60,
+}
+
+
+def jobs_in_the_way(output: str, now_usec: int, units: set[str],
+                    minutes: int) -> tuple[list[str], list[str]]:
     """Lock-taking jobs running now, or due before a deploy could finish."""
-    timers_text, _, active_text = output.partition("----")
+    timers_text, separator, active_text = output.partition("----")
     try:
-        timers = json.loads(timers_text or "[]")
+        timers = json.loads(timers_text)
+        if not separator or not isinstance(timers, list) or not all(isinstance(t, dict) for t in timers):
+            raise ValueError("incomplete schedule")
     except ValueError as exc:
         raise RuntimeError("could not read the Pi's job schedule; deploy not started") from exc
     template = {unit.split("@", 1)[0] + "@" for unit in units if "@" in unit}
@@ -770,33 +780,44 @@ def jobs_in_the_way(output: str, now_usec: int, units: set[str]) -> list[str]:
     def takes_lock(name: str) -> bool:
         return name in units or any(name.startswith(prefix) for prefix in template)
 
-    blocking = []
+    running, upcoming = [], []
     for line in active_text.splitlines():
         name = line.split()[0] if line.split() else ""
         if takes_lock(name):
-            blocking.append(f"{name} is running now")
-    horizon = now_usec + HEAVY_COMMAND_TIMEOUT_SECONDS * 1_000_000
+            running.append(f"{name} is running now")
+    horizon = now_usec + minutes * 60_000_000
     for timer in timers:
         unit, due = str(timer.get("activates") or ""), timer.get("next")
-        if takes_lock(unit) and isinstance(due, int) and 0 < due <= horizon:
-            minutes = max(0, round((due - now_usec) / 60_000_000))
-            blocking.append(f"{unit} is due in {minutes} minutes")
-    return blocking
+        if not takes_lock(unit) or due is None:
+            continue
+        if type(due) is not int:
+            raise RuntimeError(f"could not read the timer for {unit}; deploy not started")
+        if 0 < due <= now_usec:
+            running.append(f"{unit} is due now")
+        elif now_usec < due <= horizon:
+            remaining = (due - now_usec + 59_999_999) // 60_000_000
+            upcoming.append(f"{unit} is due in {remaining} minutes")
+    return running, upcoming
 
 
-def ensure_no_scheduled_heavy_job(remote: Remote) -> None:
-    """Refuse to start a deploy that could make a scheduled job fail (#143).
-
-    Deploy steps hold the heavy-I/O lock for up to an hour. The backup gives up
-    at once if the lock is held, and the other jobs after 15 minutes, so a
-    deploy only starts when none of them is running or due within that hour."""
+def ensure_no_scheduled_heavy_job(remote: Remote, operation: str, *, override: bool = False) -> None:
+    """Only a future clash can be overridden. Always check the current Pi schedule."""
+    window = SCHEDULE_MINUTES[operation]
     output = remote.run(f"date +%s%6N && echo ---- && {SCHEDULE_QUERY}")
     now_text, _, rest = output.partition("----")
-    blocking = jobs_in_the_way(rest.lstrip("\n"), int(now_text.strip()), lock_taking_units())
-    if blocking:
+    try:
+        now = int(now_text.strip())
+    except ValueError as exc:
+        raise RuntimeError("could not read the Pi's clock; deploy not started") from exc
+    running, upcoming = jobs_in_the_way(rest.lstrip("\n"), now, lock_taking_units(), window)
+    if running or (upcoming and not override):
         raise RuntimeError(
-            "deploy not started, so no scheduled job can fail because of it: "
-            + "; ".join(blocking) + ". Try again after it has run.")
+            f"deploy not started ({operation}, {window}-minute window): "
+            + "; ".join(running + upcoming) + ". Try again after the jobs finish.")
+    if upcoming:
+        log.warning("Overriding the %d-minute schedule check for %s: %s. "
+                    "A scheduled job could be delayed or skipped.",
+                    window, operation, "; ".join(upcoming))
 
 
 def remote_now(remote: Remote) -> str:
@@ -963,7 +984,8 @@ def restart(remote: Remote, component: str) -> None:
 
 
 def deploy_release(remote: Remote, built: BuiltRelease, *,
-                   notify_success: bool = True) -> None:
+                   notify_success: bool = True, full_start: bool = False,
+                   override_schedule: bool = False) -> None:
     component = built.component
     remote_base = remote.settings.remote_base
     release_dir = remote_base / "releases" / component / built.release
@@ -974,7 +996,8 @@ def deploy_release(remote: Remote, built: BuiltRelease, *,
         check=False,
     ).strip()
     switched = False
-    ensure_no_scheduled_heavy_job(remote)
+    ensure_no_scheduled_heavy_job(remote, "all" if full_start else component,
+                                  override=override_schedule)
     started = remote_now(remote)
     try:
         remote.run(f"test -f {MARKER}")
@@ -1081,9 +1104,9 @@ def validate_local_timetable(path: Path) -> None:
     log.info("local timetable valid: %s", result)
 
 
-def deploy_timetable(remote: Remote, source: Path) -> None:
+def deploy_timetable(remote: Remote, source: Path, *, override_schedule: bool = False) -> None:
     validate_local_timetable(source)
-    ensure_no_scheduled_heavy_job(remote)
+    ensure_no_scheduled_heavy_job(remote, "timetable", override=override_schedule)
     started = remote_now(remote)
     remote.run(f"test -f {MARKER} && /usr/local/libexec/bbb-validate-config pipeline")
     upload = PurePosixPath("/var/lib/bristolbusbot/pipeline/.timetable.db.upload")
@@ -1167,12 +1190,12 @@ def install_payload(workspace: Path, settings: DeploySettings) -> Path:
     return archive
 
 
-def install_layout(remote: Remote, workspace: Path) -> None:
+def install_layout(remote: Remote, workspace: Path, *, override_schedule: bool = False) -> None:
     archive = install_payload(workspace, remote.settings)
     release = release_id()
     remote_dir = PurePosixPath(f"/tmp/bbb-unified-layout-{release}")
     remote_archive = PurePosixPath(f"{remote_dir}.tar.gz")
-    ensure_no_scheduled_heavy_job(remote)
+    ensure_no_scheduled_heavy_job(remote, "layout", override=override_schedule)
     started = remote_now(remote)
     remote.upload(archive, PurePosixPath(f"{remote_archive}.part"))
     remote.run(
@@ -1287,7 +1310,7 @@ def command_plan(args: argparse.Namespace) -> list[str]:
 
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(
-        description=__doc__,
+        description=__doc__, allow_abbrev=False,
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Commands and scope:
@@ -1318,6 +1341,8 @@ secrets stay in /etc/bristolbusbot and durable data stays in /var/lib/bristolbus
     action.add_argument("--check-layout", action="store_true",
                         help="read-only: report Pi helpers that differ from this checkout")
     result.add_argument("--dry-run", action="store_true")
+    result.add_argument("--override-schedule", action="store_true",
+                        help="emergency only: allow clashes with upcoming jobs for this run")
     result.add_argument("--no-download", action="store_true",
                         help="with --refresh-timetable, reuse the existing local GTFS")
     result.add_argument("--host", help=argparse.SUPPRESS)
@@ -1330,6 +1355,15 @@ def main(argv: Iterable[str] | None = None) -> int:
     args = parser().parse_args(argv)
     if args.no_download and not args.refresh_timetable:
         raise SystemExit("--no-download is valid only with --refresh-timetable")
+    operation = ("all" if args.all else "layout" if args.install_layout else
+                 "timetable" if args.timetable or args.refresh_timetable else args.component)
+    if args.override_schedule and operation not in SCHEDULE_MINUTES:
+        raise SystemExit("--override-schedule needs a deployment with a schedule check")
+    if operation in SCHEDULE_MINUTES:
+        print(f"- Check {SCHEDULE_MINUTES[operation]} minutes ahead for scheduled work.")
+    if args.override_schedule:
+        print("WARNING: --override-schedule allows clashes with upcoming jobs for this run. "
+              "Jobs may be delayed or skipped. Running jobs still block deployment.", flush=True)
     for line in command_plan(args):
         print(f"- {line}")
     if args.dry_run:
@@ -1359,7 +1393,7 @@ def main(argv: Iterable[str] | None = None) -> int:
             workspace = Path(temp)
             if args.install_layout:
                 with Remote(settings) as remote:
-                    install_layout(remote, workspace)
+                    install_layout(remote, workspace, override_schedule=args.override_schedule)
                 return 0
 
             timetable = args.timetable
@@ -1368,7 +1402,7 @@ def main(argv: Iterable[str] | None = None) -> int:
             if timetable is not None:
                 validate_local_timetable(timetable)
                 with Remote(settings) as remote:
-                    deploy_timetable(remote, timetable)
+                    deploy_timetable(remote, timetable, override_schedule=args.override_schedule)
                 return 0
 
             components = list(ALL_COMPONENTS) if args.all else [args.component]
@@ -1383,13 +1417,17 @@ def main(argv: Iterable[str] | None = None) -> int:
             run_local([
                 test_python(), str(REPO / "scripts/scan_public_metadata.py")])
             with Remote(settings) as remote:
-                for component in components:
+                # Allow time for the whole release at the start, then check
+                # each remaining heavy component against a fresh schedule.
+                for index, component in enumerate(components):
                     if component == "tunnel":
                         deploy_tunnel(
                             remote, workspace, notify_success=False)
                     else:
                         deploy_release(
-                            remote, built[component], notify_success=False)
+                            remote, built[component], notify_success=False,
+                            full_start=args.all and index == 0,
+                            override_schedule=args.override_schedule)
             return 0
     except (OSError, RuntimeError, LocalConfigError,
             subprocess.SubprocessError) as exc:
