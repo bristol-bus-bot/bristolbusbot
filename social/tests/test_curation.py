@@ -336,6 +336,36 @@ def test_deleted_or_changed_public_post_fails_closed(service_parts):
     assert service_parts[5].uploads == 0
 
 
+@pytest.mark.parametrize("reason, retry", [
+    (ConnectionRefusedError(), True),
+    (curation.socket.gaierror(), True),
+    (TimeoutError(), False),
+    (ConnectionResetError(), False),
+])
+def test_image_retry_only_after_definite_connection_failure(
+        service_parts, monkeypatch, reason, retry):
+    ledger, slack = service_parts[2], service_parts[5]
+    service = make_service(service_parts)
+    normal_upload = slack.upload
+
+    def fail_open(*args, **kwargs):
+        raise curation.urllib.error.URLError(reason)
+
+    def fail_upload(*args, prepared, **kwargs):
+        prepared("F-TICKET")
+        curation.SlackClient._upload_bytes("https://files.slack.test/image", b"image")
+
+    monkeypatch.setattr(curation.urllib.request.OpenerDirector, "open", fail_open)
+    slack.upload = fail_upload
+    assert service.process(message()) == "refused"
+    row = ledger.delivery(URI, curation.DEFAULT_TEMPLATE_VERSION)
+    assert row["status"] == ("rendered" if retry else "unknown")
+    assert row["slack_file_id"] == (None if retry else "F-TICKET")
+    slack.upload = normal_upload
+    assert service.process(message("2.000")) == ("delivered" if retry else "refused")
+    assert slack.uploads == int(retry)
+
+
 def test_unknown_upload_never_becomes_an_automatic_duplicate(service_parts):
     ledger = service_parts[2]
     delivery = ledger.create_delivery(
