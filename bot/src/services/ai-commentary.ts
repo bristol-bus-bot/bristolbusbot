@@ -4,6 +4,7 @@
 
 import type { AppConfig } from '../types/bus-types.js';
 import { buildStoryPrompt, factualStoryIssues, observationIssue, openingIssues } from './story-brief.js';
+import { greetingDay, holidayGreetingIssues } from './holiday-schedule.js';
 import { spokenDestination, destinationMentioned } from './journey-context.js';
 import { chooseSubject, isDaytime, SUBJECT_CYCLE, WIDER_LIBRARY_MINIMUM, type SubjectChoice } from './story-subject.js';
 import { TrafficService } from './traffic-service.js';
@@ -459,7 +460,7 @@ export class AICommentary {
             for (let attempt = 0; attempt < 2; attempt++) {
                 const writer = await this.requestWriter(context, currentTime, writerHook, recentPosts,
                     corrections, subject, request, previousDraft);
-                const prepared = this.prepareWriterCandidate(writer, context, writerHook, subject, recentPosts);
+                const prepared = this.prepareWriterCandidate(writer, context, writerHook, subject, recentPosts, currentTime);
                 let issues = prepared.issues;
                 const example = { subject: subject.kind, attempt, brief: writer.brief,
                     draft: prepared.post || writer.post || '', hookUsed: Boolean(writer.hookUsed),
@@ -622,6 +623,7 @@ export class AICommentary {
         hook: EditorialSelection | null,
         subject?: SubjectChoice,
         recentPosts: string[] = [],
+        currentTime?: DateTime,
     ): { post: string | null; issues: string[] } {
         const post = cleanEditorialPost(writer.post);
         if (!post) {
@@ -629,6 +631,14 @@ export class AICommentary {
                 post: null,
                 issues: ['post was empty or contained a public source reference'],
             };
+        }
+        const eventTime = DateTime.fromISO(context.event.timestamp);
+        const holidayIssues = new Set<string>();
+        if (eventTime.isValid) {
+            for (const issue of holidayGreetingIssues(post, eventTime)) holidayIssues.add(issue);
+        }
+        if (DateTime.isDateTime(currentTime) && currentTime.isValid) {
+            for (const issue of holidayGreetingIssues(post, currentTime)) holidayIssues.add(issue);
         }
         return {
             post,
@@ -639,6 +649,7 @@ export class AICommentary {
                     ? [`post is missing the supplied ${context.event.direction} direction`] : []),
                 ...factualStoryIssues(post, context.event),
                 ...openingIssues(post, recentPosts),
+                ...holidayIssues,
                 ...jargonIssues(post, subject?.kind === 'features' && Array.isArray(subject.context.onBoardFeatures)
                     ? subject.context.onBoardFeatures as string[] : []),
                 ...(subject?.kind === 'traffic' && /\btom\s*tom\b/i.test(post)
@@ -656,7 +667,16 @@ export class AICommentary {
         corrections: string[],
         subject?: SubjectChoice,
     ): string {
-        return buildStoryPrompt(context.event, currentTime.toISO() || '', hook, recentPosts, corrections, context.weatherContext, subject);
+        const nowIso = currentTime.toISO() || '';
+        const prompt = buildStoryPrompt(context.event, nowIso, hook, recentPosts, corrections, context.weatherContext, subject);
+        const eventTime = DateTime.fromISO(context.event.timestamp);
+        const current = DateTime.isDateTime(currentTime as unknown)
+            ? currentTime
+            : DateTime.fromISO(nowIso);
+        const holiday = (eventTime.isValid ? greetingDay(eventTime) : null)
+            ?? (current.isValid ? greetingDay(current) : null);
+        if (!holiday) return prompt;
+        return `${prompt}\nNote: the bot already posts its own separate ${holiday} message today, so do not write a Christmas, Boxing Day, or festive greeting (mentioning the holiday timetable or day factually is fine).`;
     }
 
     private buildVerifierPrompt(

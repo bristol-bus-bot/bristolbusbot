@@ -53,3 +53,32 @@ def test_legacy_description_distribution_is_retired():
 
     with pytest.raises(RuntimeError, match="pending review"):
         refresh_enrichment.distribute()
+
+
+def test_main_fix_returns_nonzero_when_any_step_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(refresh_enrichment, "HERE", tmp_path)
+    monkeypatch.setattr(refresh_enrichment, "FLEET", tmp_path / "missing-fleet.json")
+    monkeypatch.setattr(refresh_enrichment, "SITE", tmp_path)
+    monkeypatch.setattr(refresh_enrichment, "audit", lambda: {"ok": True})
+    monkeypatch.delenv("BBB_TIMETABLE_DB", raising=False)
+    monkeypatch.setenv("BBB_GTFS_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["refresh_enrichment.py", "--fix"])
+    monkeypatch.setattr(refresh_enrichment, "run_step", lambda label, argv: False)
+
+    assert refresh_enrichment.main() == 1
+    assert (tmp_path / "enrichment_report.json").is_file()
+
+    (tmp_path / "shapes.txt").write_text("shape_id\n", encoding="utf-8")
+    monkeypatch.setenv("BBB_TIMETABLE_DB", str(tmp_path / "tt.db"))
+    calls = []
+
+    def second_step_fails(label, argv):
+        calls.append(argv[0])
+        return argv[0] != "import_shapes.py"
+
+    monkeypatch.setattr(refresh_enrichment, "run_step", second_step_fails)
+    assert refresh_enrichment.main() == 1
+    assert calls == ["update_fleet_data.py", "import_shapes.py"]
+
+    monkeypatch.setattr(refresh_enrichment, "run_step", lambda label, argv: True)
+    assert refresh_enrichment.main() == 0

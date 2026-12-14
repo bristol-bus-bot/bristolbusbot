@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import shutil
 import stat
 import sys
@@ -27,16 +28,19 @@ from timetable_delivery import (
     DeliveryError,
     DeliverySkipped,
     GitHubClient,
+    LIVE_SUMMARY,
+    LIVE_SUMMARY_RECORD,
     MANIFEST_VERSION,
     REPOSITORY,
     SafeRedirectHandler,
     WORKFLOW_PATH,
     TimetableDelivery,
-    LIVE_SUMMARY_RECORD,
+    atomic_json,
     compare_with_current,
     extract_safely,
     live_baseline,
     read_github_token,
+    save_live_baseline,
     sha256_file,
 )
 from timetable_manifest import database_summary
@@ -560,3 +564,162 @@ def test_delivery_limits_leave_room_for_the_growing_timetable():
     assert timetable_delivery.MAX_ARCHIVE_BYTES == 192 * 1024 * 1024
     assert timetable_service_profile.MAX_DATABASE_BYTES == timetable_delivery.MAX_DATABASE_BYTES
     assert timetable_delivery.MAX_TOTAL_BYTES > timetable_delivery.MAX_DATABASE_BYTES
+
+
+def test_save_live_baseline_as_root_sets_0640_and_chowns_to_explicit_gid(tmp_path, monkeypatch):
+    live = tmp_path / "timetable.db"
+    live.write_bytes(b"db")
+    monitoring_root = tmp_path / "monitoring"
+    monitoring_root.mkdir()
+    chown_calls = []
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(
+        os, "chown",
+        lambda path, uid, gid: chown_calls.append((Path(path).stat().st_ino, uid, gid)),
+    )
+
+    save_live_baseline(
+        monitoring_root,
+        live,
+        {"latest_service": "20991231"},
+        lambda path: path.write_bytes(b"summary"),
+        gid=1234,
+    )
+
+    summary_path = monitoring_root / LIVE_SUMMARY
+    record_path = monitoring_root / LIVE_SUMMARY_RECORD
+    assert stat.S_IMODE(summary_path.stat().st_mode) == 0o640
+    assert stat.S_IMODE(record_path.stat().st_mode) == 0o640
+    assert chown_calls == [
+        (summary_path.stat().st_ino, 0, 1234),
+        (record_path.stat().st_ino, 0, 1234),
+    ]
+
+
+def test_save_live_baseline_as_root_defaults_to_monitoring_root_gid(tmp_path, monkeypatch):
+    live = tmp_path / "timetable.db"
+    live.write_bytes(b"db")
+    monitoring_root = tmp_path / "monitoring"
+    monitoring_root.mkdir()
+    expected_gid = monitoring_root.stat().st_gid
+    chown_calls = []
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(
+        os, "chown",
+        lambda path, uid, gid: chown_calls.append((Path(path).stat().st_ino, uid, gid)),
+    )
+
+    save_live_baseline(
+        monitoring_root,
+        live,
+        {"latest_service": "20991231"},
+        lambda path: path.write_bytes(b"summary"),
+    )
+
+    summary_path = monitoring_root / LIVE_SUMMARY
+    record_path = monitoring_root / LIVE_SUMMARY_RECORD
+    assert stat.S_IMODE(summary_path.stat().st_mode) == 0o640
+    assert stat.S_IMODE(record_path.stat().st_mode) == 0o640
+    assert chown_calls == [
+        (summary_path.stat().st_ino, 0, expected_gid),
+        (record_path.stat().st_ino, 0, expected_gid),
+    ]
+
+
+def test_save_live_baseline_as_non_root_sets_0640_without_chown(tmp_path, monkeypatch):
+    live = tmp_path / "timetable.db"
+    live.write_bytes(b"db")
+    chown_calls = []
+    monkeypatch.setattr(os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(
+        os, "chown",
+        lambda path, uid, gid: chown_calls.append((path, uid, gid)),
+    )
+
+    for label, kwargs in (("default", {}), ("explicit", {"gid": 1234})):
+        monitoring_root = tmp_path / f"monitoring-{label}"
+        monitoring_root.mkdir()
+        save_live_baseline(
+            monitoring_root,
+            live,
+            {"latest_service": "20991231"},
+            lambda path: path.write_bytes(b"summary"),
+            **kwargs,
+        )
+        assert stat.S_IMODE((monitoring_root / LIVE_SUMMARY).stat().st_mode) == 0o640
+        assert stat.S_IMODE((monitoring_root / LIVE_SUMMARY_RECORD).stat().st_mode) == 0o640
+    assert chown_calls == []
+
+
+def test_atomic_json_default_keeps_0600_without_chown(tmp_path, monkeypatch):
+    chown_calls = []
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(
+        os, "chown",
+        lambda path, uid, gid: chown_calls.append((path, uid, gid)),
+    )
+    target = tmp_path / "state.json"
+
+    atomic_json(target, {"ok": True})
+
+    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    assert chown_calls == []
+
+
+def test_promoter_record_live_baseline_passes_deploy_gid_as_root(tmp_path, monkeypatch):
+    from timetable_promote import (
+        Candidate,
+        PromotionConfig,
+        SystemServices,
+        TimetablePromoter,
+    )
+
+    shadow_root = tmp_path / "shadow"
+    live_root = tmp_path / "live"
+    monitoring_root = tmp_path / "monitoring"
+    shadow_root.mkdir()
+    live_root.mkdir()
+    monitoring_root.mkdir()
+    (live_root / "timetable.db").write_bytes(b"db")
+    candidate_summary = tmp_path / "candidate_summary.json.gz"
+    candidate_summary.write_bytes(b"summary")
+
+    promoter = TimetablePromoter(
+        PromotionConfig(
+            shadow_root=shadow_root,
+            live_root=live_root,
+            monitoring_root=monitoring_root,
+            enable_marker=tmp_path / "enabled",
+            expected_owner="unused-in-tests",
+            expected_uid=1000,
+            expected_gid=4321,
+        ),
+        SystemServices(),
+    )
+    candidate = Candidate(
+        run_id="1",
+        commit="a" * 40,
+        sha256="b" * 64,
+        validation={"latest_service": "20991231"},
+        comparison={},
+        tnds_status="not_needed",
+        summary=candidate_summary,
+    )
+
+    chown_calls = []
+    monkeypatch.setattr(os, "geteuid", lambda: 0)
+    monkeypatch.setattr(
+        os, "chown",
+        lambda path, uid, gid: chown_calls.append((Path(path).stat().st_ino, uid, gid)),
+    )
+
+    promoter._record_live_baseline(candidate)
+
+    summary_path = monitoring_root / LIVE_SUMMARY
+    record_path = monitoring_root / LIVE_SUMMARY_RECORD
+    assert stat.S_IMODE(summary_path.stat().st_mode) == 0o640
+    assert stat.S_IMODE(record_path.stat().st_mode) == 0o640
+    assert chown_calls == [
+        (summary_path.stat().st_ino, 0, 4321),
+        (record_path.stat().st_ino, 0, 4321),
+    ]

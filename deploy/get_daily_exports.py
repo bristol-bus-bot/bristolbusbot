@@ -42,17 +42,22 @@ LOG_KEEP_LINES = 400
 # because a sleeping laptop misses a single fixed time (24 and 25 Nov 2026).
 # Only the first successful run of the day does any work.
 DONE_NAME = ".last-success"
+# The scheduled task runs under pythonw, which has no console, so Windows would
+# open a new console window for every git call (a brief flash at sign-in/unlock).
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def git(*args: str, cwd: Path | None = None) -> str:
-    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True,
+                            creationflags=NO_WINDOW)
     if result.returncode != 0:
         raise SystemExit(f"git {args[0]} failed: {result.stderr.strip()[-400:]}")
     return result.stdout
 
 
 def git_bytes(*args: str, cwd: Path) -> bytes:
-    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True)
+    result = subprocess.run(["git", *args], cwd=cwd, capture_output=True,
+                            creationflags=NO_WINDOW)
     if result.returncode != 0:
         raise SystemExit(f"git {args[0]} failed: {result.stderr.decode(errors='replace')[-400:]}")
     return result.stdout

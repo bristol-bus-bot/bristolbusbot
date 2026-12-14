@@ -2,7 +2,7 @@
 Description=Check both encrypted backup repositories weekly
 
 [Timer]
-OnCalendar=Sun *-*-* 04:30:00
+OnCalendar=Sun *-*-* 09:00:00
 Persistent=true
 AccuracySec=1min
 RandomizedDelaySec=5min

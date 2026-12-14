@@ -16,6 +16,8 @@ import sqlite3
 import urllib.request
 from datetime import date, datetime, timezone, timedelta
 from pathlib import Path
+from contextlib import closing
+from zoneinfo import ZoneInfo
 
 HOME = Path.home()
 LIVE_DB = Path(os.getenv(
@@ -548,6 +550,21 @@ def timetable_days_failing(snapshot: dict, today: date) -> int | None:
 TIMETABLE_MAX_AGE_DAYS = 7
 
 
+def _timetable_verification_age(timetable: dict, accepted_at: object, today: date) -> int | None:
+    accepted_age = _days_since(accepted_at, today)
+    if accepted_age is None:
+        return None
+    ages = [accepted_age]
+    if timetable.get("status") == "healthy":
+        for section in (timetable, _dict(timetable.get("promotion"))):
+            attempt = _dict(section.get("last_attempt"))
+            if attempt.get("outcome") in {"accepted", "no_change"}:
+                attempt_age = _days_since(attempt.get("finished_at"), today)
+                if attempt_age is not None:
+                    ages.append(attempt_age)
+    return min(ages)
+
+
 def problems(snapshot: dict, today: date | None = None) -> list[str]:
     """Sentences for what is wrong today, each naming the thing and why."""
     today = today or datetime.now(timezone.utc).date()
@@ -569,9 +586,10 @@ def problems(snapshot: dict, today: date | None = None) -> list[str]:
                      f"the {_count(size.get('limit_bytes')) / MIB:.0f} MiB the Pi accepts; "
                      "the next update may be refused.")
     age = _days_since(accepted.get("accepted_at"), today)
-    if age is None:
+    verified_age = _timetable_verification_age(timetable, accepted.get("accepted_at"), today)
+    if age is None or verified_age is None:
         found.append("The timetable's last update date is unknown.")
-    elif age > TIMETABLE_MAX_AGE_DAYS:
+    elif verified_age > TIMETABLE_MAX_AGE_DAYS:
         found.append(f"The timetable was last updated {age} days ago "
                      f"({_day(accepted.get('accepted_at'))}), longer than the usual week.")
     anomalies = _dict(snapshot.get("collector_anomaly"))
@@ -613,8 +631,8 @@ def timetable_today_line(snapshot: dict, today: date) -> str | None:
         return ("A proposed timetable update was rejected. " + (what + " " if what else "")
                 + "The current timetable stays live and the Pi will retry at the next check.")
     when = _day(accepted.get("accepted_at"))
-    age = _days_since(accepted.get("accepted_at"), today)
-    if when is None or age is None or age > TIMETABLE_MAX_AGE_DAYS:
+    verified_age = _timetable_verification_age(timetable, accepted.get("accepted_at"), today)
+    if when is None or verified_age is None or verified_age > TIMETABLE_MAX_AGE_DAYS:
         return None    # reported as a problem instead
     if accepted.get("source") == "by_hand":
         return f"Timetable: current, put on by hand {when}."
@@ -773,6 +791,36 @@ def moving_occasion_lines(today: date | None = None,
             "Ask Claude to add them, checked against a source."]
 
 
+FACT_CHECK_WORDS = {
+    "unverified": "its source no longer shows it",
+    "unfetchable": "its source could not be read",
+    "needs_review": "it is too vague to check automatically, so it needs a person",
+}
+
+
+def fact_check_lines(today: date | None = None, path: Path | None = None) -> list[str]:
+    """One line per live fact the weekly re-check (planning #170) could not
+    verify. It still retires on its own review date; nothing else happens."""
+    today = today or date.today()
+    try:
+        document = json.loads((path or EDITORIAL_CONTEXT).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    lines = []
+    for item in document.get("facts", []) if isinstance(document, dict) else []:
+        fact = _dict(item)
+        words = FACT_CHECK_WORDS.get(_dict(fact.get("verification")).get("result"))
+        due = _day(fact.get("review_due"))
+        try:
+            live = date.fromisoformat(str(fact.get("review_due"))) >= today
+        except ValueError:
+            live = False
+        if words and due and live:
+            lines.append(f"Fact {fact.get('id')} was not re-checked: {words}. "
+                         f"It retires on {due}.")
+    return lines
+
+
 def published_description_lines(today: date | None = None,
                                 history: Path | None = None,
                                 since: datetime | None = None) -> list[str]:
@@ -812,9 +860,84 @@ def action_line(snapshot: dict, found: list[str]) -> str:
     return "*You need to do:* nothing."
 
 
+# The bot's posting interval, measured from its own recent posts (#163). The
+# last few gaps are used, so a change shows in the next morning's message.
+POSTING_SAMPLE_POSTS = 7
+
+
+def posting_interval_minutes(now: datetime | None = None) -> int | None:
+    """How often the bot is posting now, to the nearest 5 minutes, or None."""
+    now = now or datetime.now(timezone.utc)
+    try:
+        if not BOT_DB.exists():
+            return None
+        conn = sqlite3.connect(f"file:{BOT_DB}?mode=ro", uri=True)
+        try:
+            rows = conn.execute(
+                "SELECT timestamp FROM engagement_analytics "
+                "WHERE post_uri IS NOT NULL ORDER BY id DESC LIMIT 200"
+            ).fetchall()
+        finally:
+            conn.close()
+    except (OSError, sqlite3.Error):
+        return None
+    times = []
+    for (value,) in rows:
+        try:
+            moment = datetime.fromisoformat(str(value))
+        except ValueError:
+            continue
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
+        if timedelta(0) <= now - moment <= timedelta(hours=24):
+            times.append(moment)
+    times = sorted(times)[-POSTING_SAMPLE_POSTS:]
+    gaps = sorted((later - earlier).total_seconds() / 60
+                  for earlier, later in zip(times, times[1:]))
+    if len(gaps) < 3:
+        return None
+    middle = gaps[len(gaps) // 2] if len(gaps) % 2 else (
+        gaps[len(gaps) // 2 - 1] + gaps[len(gaps) // 2]) / 2
+    return max(5, int(5 * round(middle / 5)))
+
+
+def posting_interval_lines(minutes: int | None, previous_state: dict) -> list[str]:
+    """One line when the posting interval is new or has changed, else nothing."""
+    if minutes is None:
+        return []
+    before = previous_state.get("posting_interval_minutes")
+    if before == minutes:
+        return []
+    if isinstance(before, int) and before > 0:
+        return [f"Bot: now posting about every {minutes} minutes (was every {before})."]
+    return [f"Bot: posting about every {minutes} minutes."]
+
+
+REPORTS_DB = Path("/var/lib/bristolbusbot/reports/reports.db")
+
+
+def reports_line(today: date) -> str:
+    label = "Spot-checks logged yesterday: "
+    london = ZoneInfo("Europe/London")
+    bounds = [datetime.combine(day, datetime.min.time(), london)
+              .astimezone(timezone.utc).isoformat()
+              for day in (today - timedelta(days=1), today)]
+    try:
+        if not REPORTS_DB.exists():
+            return label + "0"
+        with closing(sqlite3.connect(REPORTS_DB.as_uri() + "?mode=ro", uri=True, timeout=1)) as conn:
+            count = conn.execute(
+                "SELECT count(*) FROM reports WHERE deleted_at IS NULL "
+                "AND received_at >= ? AND received_at < ?", bounds).fetchone()[0]
+        return label + str(count)
+    except (OSError, sqlite3.Error):
+        return label + "unavailable"
+
+
 def daily_message(snapshot: dict, previous_state: dict | None = None,
                   today: date | None = None,
-                  history: Path | None = None) -> str:
+                  history: Path | None = None,
+                  posting_minutes: int | None = None) -> str:
     """Only what is true today: no fixed text beyond the heading (#141)."""
     today = today or datetime.now(timezone.utc).date()
     previous_state = previous_state or {}
@@ -840,8 +963,11 @@ def daily_message(snapshot: dict, previous_state: dict | None = None,
         *notes,
         *published_description_lines(today, history, since),
         *moving_occasion_lines(today),
+        *fact_check_lines(today),
+        *posting_interval_lines(posting_minutes, previous_state),
         *([f"Facts due a check: {overdue_count} (oldest due {oldest_due})"]
           if overdue_count > 0 and oldest_due else []),
+        reports_line(today),
     ]
     lines = [":bus: *Bristol Bus Bot - daily update*", "", overall_line(snapshot, found)]
     if found:
@@ -862,7 +988,8 @@ def _size_history(snapshot: dict, previous: dict) -> dict[str, int]:
     return dict(sorted(history.items())[-35:])
 
 
-def _write_state(snapshot: dict, previous: dict | None = None) -> None:
+def _write_state(snapshot: dict, previous: dict | None = None,
+                 posting_minutes: int | None = None) -> None:
     previous = previous or {}
     payload = {
         "schema_version": 2,
@@ -872,6 +999,9 @@ def _write_state(snapshot: dict, previous: dict | None = None) -> None:
         "counts": standing_counts(snapshot),
         "timetable_bytes": _size_history(snapshot, previous),
     }
+    minutes = posting_minutes or previous.get("posting_interval_minutes")
+    if isinstance(minutes, int) and minutes > 0:
+        payload["posting_interval_minutes"] = minutes
     DAILY_STATE.parent.mkdir(parents=True, exist_ok=True)
     temporary = DAILY_STATE.with_name(DAILY_STATE.name + ".tmp")
     temporary.write_text(json.dumps(payload, sort_keys=True) + "\n",
@@ -885,11 +1015,12 @@ def main() -> None:
         previous = _read_json(DAILY_STATE)
     except (OSError, json.JSONDecodeError, ValueError):
         previous = {}
-    message = daily_message(snapshot, previous)
+    posting_minutes = posting_interval_minutes()
+    message = daily_message(snapshot, previous, posting_minutes=posting_minutes)
     if _post_phone(*phone_summary(snapshot)):
         print("daily phone summary sent")
     if _post(message):
-        _write_state(snapshot, previous)
+        _write_state(snapshot, previous, posting_minutes)
         print("daily update posted")
 
 

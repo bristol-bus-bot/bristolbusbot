@@ -20,6 +20,11 @@ from pathlib import Path
 PATTERNS: list[tuple[str, re.Pattern]] = [
     ("google-api-key", re.compile(r"AIza[A-Za-z0-9_-]{30,40}")),
     ("slack-webhook", re.compile(r"hooks\.slack\.com/services/\S+")),
+    ("slack-token", re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{20,}\b")),
+    ("github-token", re.compile(
+        r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b")),
+    ("aws-access-key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("ntfy-topic-url", re.compile(r"https?://ntfy\.sh/[A-Za-z0-9_-]{12,}")),
     ("openai/generic sk- key", re.compile(r"\bsk-[A-Za-z0-9]{20,}\b")),
     ("bluesky/atproto app password", re.compile(r"\b[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}\b")),
     ("hex token assigned to key-ish name", re.compile(
@@ -28,7 +33,8 @@ PATTERNS: list[tuple[str, re.Pattern]] = [
         r"(?i)password\s*[:=]\s*['\"](?!\s*['\"])(?!.*(env|getenv|process\.))[^'\"]{6,}['\"]")),
     ("private key block", re.compile(r"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----")),
     ("dotenv-style live key line", re.compile(
-        r"(?im)^(?!#)(\w*API_KEY|\w*SECRET|\w*PASSWORD)=(?!your-|<|\s*$|\$\{).{8,}$")),
+        r"(?im)^(?!#)\w*(?:API_KEY|AUTH_TOKEN|ACCESS_KEY(?:_ID)?|BASEMAP_KEY|SECRET|PASSWORD)"
+        r"=(?!['\"]?(?:your-|<|REPLACE_|\$\{)|\s*$).{8,}$")),
 ]
 
 SKIP_SUFFIXES = {".png", ".jpg", ".woff2", ".db", ".zip", ".pyc", ".ico", ".gif"}

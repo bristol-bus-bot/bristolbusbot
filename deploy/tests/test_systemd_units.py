@@ -39,7 +39,12 @@ def test_site_unit_is_read_only_and_sandboxed():
         "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
     ):
         assert setting in source
-    assert "ReadWritePaths=" not in source
+    writable = [line.strip() for line in source.splitlines()
+                if line.strip().startswith("ReadWritePaths")]
+    assert writable == ["ReadWritePaths=/var/lib/bristolbusbot/reports"]
+    config = SYSTEMD.parent / "tmpfiles/bristolbusbot.conf"
+    assert ("d /var/lib/bristolbusbot/reports 0750 @BBB_DEPLOY_USER@ @BBB_DEPLOY_USER@ -"
+            in config.read_text().splitlines())
     assert "--no-control-socket" in source
     assert "-m app.watchdog_runner" in source
     assert "--url http://127.0.0.1:5002/livez" in source
@@ -393,7 +398,7 @@ def test_enrichment_promoter_is_fixed_dormant_and_uses_shared_lock():
         "CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER",
         "IPAddressDeny=any",
         "IPAddressAllow=localhost",
-        "TimeoutStartSec=10min",
+        "TimeoutStartSec=20min",
     ):
         assert setting in service
     assert not (SYSTEMD / "bbb-enrichment-promote.timer").exists()
@@ -512,7 +517,7 @@ def test_blurb_generation_is_bounded_and_published_after_its_checks():
     ):
         assert setting in generation
     # Daily, for new buses only; the batch is approved by its checks.
-    assert "OnCalendar=*-*-* 01:30:00" in timer
+    assert "OnCalendar=*-*-* 00:15:00 UTC" in timer
     assert "OnSuccess=" not in generation
     for setting in (
         "User=root",
@@ -528,7 +533,7 @@ def test_blurb_generation_is_bounded_and_published_after_its_checks():
         assert setting in promotion
     # Published 15 minutes after generation, by the root-only promotion.
     promote_timer = (SYSTEMD / "bbb-blurb-promote.timer").read_text(encoding="utf-8")
-    assert "OnCalendar=*-*-* 01:45:00" in promote_timer
+    assert "OnCalendar=*-*-* 00:30:00 UTC" in promote_timer
     assert "Unit=bbb-blurb-promote.service" in promote_timer
 
 
@@ -565,7 +570,7 @@ def test_heavy_io_jobs_share_one_lock_with_backup_precedence():
         assert "/run/lock/bristolbusbot/heavy-io.lock" in source
     backup = (SYSTEMD / "bbb-backup.service").read_text(encoding="utf-8")
     delivery = (SYSTEMD / "bbb-timetable-shadow@.service").read_text(encoding="utf-8")
-    assert "flock -n -E 75" in backup
+    assert "flock -n -E 73" in backup
     assert "flock -w 900 -E 73" in delivery
     tmpfiles = (SYSTEMD.parent / "tmpfiles" / "bristolbusbot.conf").read_text(
         encoding="utf-8")
@@ -724,3 +729,39 @@ def test_data_health_has_room_to_finish():
     unit = (Path(__file__).resolve().parents[1] / "systemd"
             / "bbb-data-health.service").read_text(encoding="utf-8")
     assert "TimeoutStartSec=20min" in unit
+
+
+def test_lock_waiting_services_use_exit_73_and_allow_timeout_margin():
+    import re
+
+    def parse_seconds(raw: str) -> int:
+        if raw.endswith("min"):
+            return int(raw[:-3]) * 60
+        if raw.endswith("h"):
+            return int(raw[:-1]) * 3600
+        if raw.endswith("s"):
+            return int(raw[:-1])
+        return int(raw)
+
+    backup = (SYSTEMD / "bbb-backup.service").read_text(encoding="utf-8")
+    assert "/usr/bin/flock -n -E 73 " in backup
+    assert "-E 75" not in backup
+
+    for name in (
+        "bbb-editorial-fetch.service",
+        "bbb-editorial-promote.service",
+        "bbb-blurb-generate.service",
+        "bbb-blurb-promote.service",
+        "bbb-locality-stage.service",
+        "bbb-enrichment-promote@.service",
+    ):
+        text = (SYSTEMD / name).read_text(encoding="utf-8")
+        wait_match = re.search(r"/usr/bin/flock\s+-w\s+(\d+)\s+-E\s+73\b", text)
+        assert wait_match is not None, f"{name} must pass -E 73 to flock -w"
+        wait_seconds = int(wait_match.group(1))
+        timeout_match = re.search(r"^TimeoutStartSec=(\S+)$", text, re.MULTILINE)
+        assert timeout_match is not None, f"{name} missing TimeoutStartSec"
+        timeout_seconds = parse_seconds(timeout_match.group(1))
+        assert timeout_seconds > wait_seconds, (
+            f"{name} TimeoutStartSec ({timeout_seconds}s) must exceed flock -w ({wait_seconds}s)"
+        )

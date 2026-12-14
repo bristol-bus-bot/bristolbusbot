@@ -42,6 +42,32 @@ render private values only into temporary upload payloads.
 `--refresh-timetable --no-download` reuses the existing local GTFS input.
 `--all` deliberately does not rebuild or replace the timetable.
 
+## How far ahead the deployer checks
+
+Before uploading, the deployer checks the Pi for jobs that share the disk
+lock. A running job or one due now blocks the deployment. For upcoming jobs
+the initial estimates are shown below.
+
+| Operation | Look ahead |
+| --- | ---: |
+| Site or bot | 5 minutes |
+| Collector or pipeline code | 10 minutes |
+| Full release | 20 minutes |
+| Layout installation | 30 minutes |
+| Timetable replacement or refresh, or social release | 60 minutes |
+
+A full release checks 20 minutes ahead before the first upload and checks
+again for each later heavy component using its own window. A tunnel-only
+release and a read-only layout check do not take this lock.
+Use `--dry-run` to see the window without contacting the Pi.
+
+For an emergency, add `--override-schedule` to one deployment command.
+The deployer warns which upcoming jobs could be delayed or skipped. A backup
+can fail immediately if the lock is busy. The override cannot bypass an
+active job, an unreadable schedule, the lock, low priority, health checks,
+rollback or collector poll reporting. It expires when the command ends.
+These estimates do not shorten the one-hour timeout for heavy commands.
+
 ## Python locks
 
 The collector, site and pipeline venvs on the Pi install only what their
@@ -479,6 +505,40 @@ The output file must be outside the repository. The command uploads a private
 candidate, validates it through the exact sudo-allowlisted helper, restarts
 `bbb-bot.service`, and automatically restores the previous environment if the
 systemd health gate fails. Neither token value is printed.
+
+## Editorial fact re-check
+
+`.github/workflows/facts-recheck.yml` (planning #170) re-checks the bot's
+editorial facts against their sources every Monday at 06:17 UTC, and on demand
+from the Actions tab. It runs only in GitHub Actions; the Pi just receives the
+merged file through its usual 30-minute editorial fetch.
+
+It checks every fact whose `review_due` is within 28 days or already passed
+(the manual run takes a different horizon). No AI model is used: a fact is
+verified only when every one of its `requirements` matches one of its
+alternatives in the fetched source text (HTML or PDF, case and whitespace
+folded, figures matched as whole numbers). Sources must pass
+`ALLOWED_SOURCE_HOSTS`, and so must every redirect. A source that cannot be
+fetched is never verified. Facts whose requirements have no figure, date or
+phrase of three or more words are reported as needing a person and are never
+extended.
+
+A verified fact's `review_due` moves to 90 days ahead, never past its
+`active_until` and never backwards. Unverified facts get a `verification`
+record, appear as one line each in the daily digest, and still retire on their
+own date. The job opens one pull request on a `facts-auto/` branch, labelled
+`facts-auto`, and merges it when CI passes. A step in the required `python` CI
+job rejects any such pull request that changes anything except `review_due`,
+`source.verified_on`, `verification` records and `updated_at`.
+
+The pull request is opened with the `FACTS_BOT_TOKEN` secret, because one opened
+with the default `GITHUB_TOKEN` never triggers CI. To create it: GitHub,
+Settings, Developer settings, Personal access tokens, Fine-grained tokens,
+Generate new token; resource owner `bristol-bus-bot`; only the `bristolbusbot`
+repository; permissions Contents read and write, Pull requests read and write;
+then add it under the repository's Settings, Secrets and variables, Actions, as
+`FACTS_BOT_TOKEN`. When the token expires, the run fails with a message naming
+it; facts keep retiring on their own dates meanwhile.
 
 ## Installed helper drift
 

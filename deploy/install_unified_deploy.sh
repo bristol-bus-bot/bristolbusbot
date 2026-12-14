@@ -98,6 +98,10 @@ done
 /usr/bin/python3 "$stage/timetable_control.py" validate >/dev/null
 /usr/bin/python3 "$stage/editorial_context.py" \
     --file "$stage/editorial-context.json" >/dev/null
+/usr/bin/python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$stage/timetable_allowances.json"
+if [ -f "$stage/run_backup.sh" ]; then
+    /bin/sh -n "$stage/run_backup.sh"
+fi
 /usr/bin/python3 -m py_compile "$stage/timetable_delivery.py" "$stage/timetable_promote.py" \
     "$stage/timetable_service_profile.py" \
     "$stage/timetable_manifest.py" "$stage/timetable_editions.py" \
@@ -151,6 +155,7 @@ for destination in \
     /usr/local/bin/bbb-evidence-pack \
     /usr/local/bin/bbb-collector-research-export \
     /usr/local/libexec/bbb-audit-origin-backfill \
+    /usr/local/libexec/bbb-audit-final-backfill \
     /etc/udev/rules.d/60-bristolbusbot-io-scheduler.rules \
     /usr/local/libexec/bbb-enrichment-layout \
     /usr/local/bin/bbb-blurb-review \
@@ -169,6 +174,7 @@ for destination in \
     /usr/local/libexec/bristolbusbot-timetable/timetable_delivery.py \
     /usr/local/libexec/bristolbusbot-timetable/timetable_promote.py \
     /usr/local/libexec/bristolbusbot-timetable/timetable_service_profile.py \
+    /usr/local/libexec/bristolbusbot-timetable/timetable_allowances.json \
     /usr/local/libexec/bristolbusbot-timetable/timetable_manifest.py \
     /usr/local/libexec/bristolbusbot-timetable/timetable_editions.py \
     /usr/local/libexec/bristolbusbot-timetable/timetable_control.py \
@@ -195,6 +201,9 @@ for destination in \
 do
     backup_file "$destination"
 done
+if [ -f "$stage/run_backup.sh" ]; then
+    backup_file /usr/local/libexec/bbb-backup-run
+fi
 
 rollback() {
     code=$?
@@ -241,7 +250,7 @@ trap rollback EXIT INT TERM
 wait_collector() {
     tries=0
     while [ "$tries" -lt 18 ]; do
-        if /usr/local/libexec/bbb-verify-collector-state --max-poll-age 180 >/dev/null 2>&1; then
+        if /usr/local/libexec/bbb-verify-collector-state --max-poll-age 180 --skip-audit-check >/dev/null 2>&1; then
             return 0
         fi
         tries=$((tries + 1))
@@ -370,6 +379,9 @@ PY
 fi
 install -o root -g root -m 0755 "$stage/deploy_control.sh" /usr/local/sbin/bbb-deploy-control
 install -o root -g root -m 0755 "$stage/backup.py" /usr/local/sbin/bbb-backup
+if [ -f "$stage/run_backup.sh" ]; then
+    install -o root -g root -m 0755 "$stage/run_backup.sh" /usr/local/libexec/bbb-backup-run
+fi
 install -o root -g root -m 0755 "$stage/timetable_control.py" /usr/local/sbin/bbb-timetable-control
 install -o root -g root -m 0755 "$stage/validate_production_config.py" /usr/local/libexec/bbb-validate-config
 install -o root -g root -m 0755 "$stage/verify_release.py" /usr/local/libexec/bbb-verify-release
@@ -404,7 +416,6 @@ install -o root -g root -m 0755 "$stage/timetable_delivery.py" /usr/local/libexe
 install -o root -g root -m 0755 "$stage/timetable_promote.py" /usr/local/libexec/bristolbusbot-timetable/timetable_promote.py
 install -o root -g root -m 0644 "$stage/timetable_service_profile.py" /usr/local/libexec/bristolbusbot-timetable/timetable_service_profile.py
 install -o root -g root -m 0644 "$stage/timetable_allowances.json" /usr/local/libexec/bristolbusbot-timetable/timetable_allowances.json
-/usr/bin/python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$stage/timetable_allowances.json"
 install -o root -g root -m 0644 "$stage/timetable_manifest.py" /usr/local/libexec/bristolbusbot-timetable/timetable_manifest.py
 install -o root -g root -m 0644 "$stage/timetable_editions.py" /usr/local/libexec/bristolbusbot-timetable/timetable_editions.py
 install -o root -g root -m 0644 "$stage/timetable_control.py" /usr/local/libexec/bristolbusbot-timetable/timetable_control.py

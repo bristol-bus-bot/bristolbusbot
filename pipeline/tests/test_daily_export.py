@@ -1,6 +1,7 @@
 import gzip
 import json
 import os
+import shlex
 import sqlite3
 import subprocess
 import sys
@@ -345,3 +346,18 @@ def test_main_returns_nonzero_when_retention_fails(tmp_path, sources, monkeypatc
     assert saved["retention"]["ok"] is False
     assert saved["retention"]["reason"] == "push_failed"
     assert reason_path.read_text(encoding="utf-8").strip() == "retention_failed"
+
+
+@pytest.mark.parametrize(
+    "key_parts",
+    [
+        ("dir with spaces", "id_ed25519"),
+        ("my id's key", "ed25519"),
+    ],
+)
+def test_git_store_quotes_ssh_key_path(tmp_path, key_parts):
+    key = tmp_path.joinpath(*key_parts)
+    store = d.GitStore("git@example.com:org/repo.git", key)
+    tokens = shlex.split(store.env["GIT_SSH_COMMAND"])
+    assert tokens[:3] == ["ssh", "-i", str(key)]
+    assert "IdentitiesOnly=yes" in tokens

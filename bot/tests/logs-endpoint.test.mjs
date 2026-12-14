@@ -9,7 +9,11 @@ import express from 'express';
 
 import { APIRoutes } from '../dist/api/routes.js';
 
-test('GET /api/logs splits multi-line journalctl output into separate entries', async (t) => {
+// The fake journalctl is a POSIX script, which Windows cannot run from PATH.
+// /api/logs only runs on the Pi, and CI runs this test on Linux.
+test('GET /api/logs splits multi-line journalctl output into separate entries', {
+  skip: process.platform === 'win32' ? 'needs a POSIX shell for the fake journalctl' : false,
+}, async (t) => {
   const binDir = mkdtempSync(join(tmpdir(), 'bbb-fake-journalctl-'));
   const fakeJournalctl = join(binDir, 'journalctl');
   writeFileSync(

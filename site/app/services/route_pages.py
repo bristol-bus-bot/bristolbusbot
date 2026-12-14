@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -46,7 +47,8 @@ def _ends(description: str | None) -> str | None:
 
 
 def _in_ten(pct: float) -> int:
-    return int(round(float(pct) / 10))
+    # Match Math.round(pct / 10) in audit-site/app.js (half up, not half to even).
+    return int(math.floor(float(pct) / 10.0 + 0.5))
 
 
 def _minutes(seconds: float | None) -> str | None:

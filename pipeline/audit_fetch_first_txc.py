@@ -19,6 +19,7 @@ import re
 import shutil
 import sys
 import time
+import urllib.parse
 import zipfile
 import tempfile
 from pathlib import Path
@@ -29,7 +30,8 @@ from dotenv import load_dotenv
 load_dotenv()
 API_KEY = os.getenv("BODS_API_KEY")
 NOC = "FBRI"
-API = "https://data.bus-data.dft.gov.uk/api/v1/dataset/"
+BODS_HOST = "data.bus-data.dft.gov.uk"
+API = f"https://{BODS_HOST}/api/v1/dataset/"
 OUT_DIR = Path(tempfile.gettempdir()) / "busaudit_first_txc"
 WATCH = {"42", "43", "44", "45"}
 USER_AGENT = "BristolBusBot timetable builder (+https://bristolbuses.live/)"
@@ -66,6 +68,23 @@ def safe_dataset_id(value):
     return dataset_id
 
 
+def _safe_bods_url(value: str) -> str:
+    """Allow only HTTPS URLs on data.bus-data.dft.gov.uk with no credentials or odd ports."""
+    if not isinstance(value, str) or not value.strip() or re.search(r"[\x00-\x1f\x7f]", value):
+        raise ValueError("unsafe BODS URL")
+    candidate = urllib.parse.urljoin(API, value)
+    parsed = urllib.parse.urlsplit(candidate)
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname != BODS_HOST
+        or parsed.port not in (None, 443)
+        or parsed.username is not None
+        or parsed.password is not None
+    ):
+        raise ValueError("unsafe BODS URL")
+    return candidate
+
+
 def discard_directory(path):
     if path.exists():
         shutil.rmtree(path)
@@ -88,13 +107,14 @@ def publish_directory(staging, destination):
 
 def list_datasets(session):
     datasets = []
-    url = f"{API}?api_key={API_KEY}&noc={NOC}&limit=100"
+    url = _safe_bods_url(f"{API}?api_key={API_KEY}&noc={NOC}&limit=100")
     while url:
         r = session.get(url, timeout=60)
         r.raise_for_status()
         data = r.json()
         datasets.extend(data.get("results", []))
-        url = data.get("next")
+        nxt = data.get("next")
+        url = _safe_bods_url(nxt) if nxt else None
     return datasets
 
 
@@ -118,6 +138,7 @@ def scan_txc_for_lines(path):
 
 def download_archive(session, url, destination):
     """Stream and validate one required dataset with bounded retries."""
+    url = _safe_bods_url(url)
     part = destination.with_suffix(destination.suffix + ".part")
     part.unlink(missing_ok=True)
     last_error = None
@@ -172,7 +193,7 @@ def main():
     print(f"Querying BODS for {NOC} timetable datasets...")
     try:
         datasets = list_datasets(session)
-    except requests.RequestException as exc:
+    except (requests.RequestException, ValueError) as exc:
         discard_directory(staging)
         print(f"ERROR: dataset listing failed: {safe_error(exc)}")
         return 1
@@ -187,18 +208,21 @@ def main():
     for ds in datasets:
         try:
             ds_id = safe_dataset_id(ds.get("id"))
+            dl = _safe_bods_url(
+                ds.get("url")
+                or f"https://{BODS_HOST}/timetable/dataset/{ds_id}/download/"
+            )
         except ValueError as exc:
             discard_directory(staging)
             print(f"ERROR: {exc}")
             return 1
         name = safe_output(ds.get("name") or "").strip()
-        dl = ds.get("url") or f"https://data.bus-data.dft.gov.uk/timetable/dataset/{ds_id}/download/"
         separator = "&" if "?" in dl else "?"
         out = staging / f"fbri_{ds_id}.zip"
         try:
             size = download_archive(
                 session, f"{dl}{separator}api_key={API_KEY}", out)
-        except RuntimeError as exc:
+        except (RuntimeError, ValueError) as exc:
             discard_directory(staging)
             print(f"  [{ds_id}] download failed: {exc}")
             return 1

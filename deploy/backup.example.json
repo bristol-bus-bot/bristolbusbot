@@ -31,6 +31,11 @@
       "path": "/var/lib/bristolbusbot/pipeline/timetable.db"
     },
     {
+      "name": "reports",
+      "path": "/var/lib/bristolbusbot/reports/reports.db",
+      "required": false
+    },
+    {
       "name": "social",
       "path": "/var/lib/bristolbusbot/social/social.db",
       "required": false

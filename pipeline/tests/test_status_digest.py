@@ -301,6 +301,29 @@ def test_moving_occasions_without_next_years_dates_are_flagged(tmp_path):
     assert status_digest.moving_occasion_lines(date(2027, 4, 28), tmp_path / "missing.json") == []
 
 
+def test_facts_the_weekly_recheck_could_not_verify_get_one_line_each(tmp_path):
+    from datetime import date
+    import json as _json
+    context = tmp_path / "editorial-context.json"
+    context.write_text(_json.dumps({"facts": [
+        {"id": "ok", "review_due": "2027-03-09", "verification": {"result": "verified"}},
+        {"id": "gone", "review_due": "2027-01-31", "verification": {"result": "unverified"}},
+        {"id": "blocked", "review_due": "2027-01-31", "verification": {"result": "unfetchable"}},
+        {"id": "vague", "review_due": "2027-01-31", "verification": {"result": "needs_review"}},
+        {"id": "retired", "review_due": "2026-12-01", "verification": {"result": "unverified"}},
+        {"id": "unchecked", "review_due": "2027-01-31"},
+    ]}), encoding="utf-8")
+    lines = status_digest.fact_check_lines(date(2026, 12, 9), context)
+    assert lines == [
+        "Fact gone was not re-checked: its source no longer shows it. It retires on 31 Jan.",
+        "Fact blocked was not re-checked: its source could not be read. It retires on 31 Jan.",
+        "Fact vague was not re-checked: it is too vague to check automatically, "
+        "so it needs a person. It retires on 31 Jan.",
+    ]
+    assert all("\u2014" not in line for line in lines)
+    assert status_digest.fact_check_lines(date(2026, 12, 9), tmp_path / "missing.json") == []
+
+
 def test_daily_message_shows_editorial_reviews_only_when_overdue(tmp_path, monkeypatch):
     monkeypatch.setattr(status_digest, "EDITORIAL_CONTEXT", tmp_path / "missing.json")
     today = date(2026, 11, 20)
@@ -342,7 +365,7 @@ def test_daily_phone_summary_only_goes_to_an_ntfy_topic(tmp_path, monkeypatch):
     assert not status_digest._post_phone("t", "m", 2)
     conf.write_text("https://example.com/busbot-alerts-abcdefghijkl\n")
     assert not status_digest._post_phone("t", "m", 2)
-    conf.write_text("https://ntfy.sh/busbot-alerts-abcdefghijkl\n")
+    conf.write_text("https://ntfy.sh/busbot-alerts-abcdefghijkl\n")  # scan-secrets: allow (dummy)
     assert status_digest._post_phone("Bus bot: all fine", "m", 2)
     assert sent == [{"topic": "busbot-alerts-abcdefghijkl", "title": "Bus bot: all fine",
                      "message": "m", "priority": 2, "tags": ["bus"]}]
@@ -569,3 +592,123 @@ def test_timetable_put_on_by_hand_is_named(monkeypatch, tmp_path):
         "accepted_at": "2026-11-24T01:19:10+00:00", "source": "by_hand"}
     line = status_digest.timetable_today_line(snapshot, date(2026, 11, 25))
     assert line == "Timetable: current, put on by hand 24 Nov."
+
+
+def test_healthy_no_change_verification_avoids_holiday_freeze_staleness_alert():
+    today = date(2027, 1, 2)
+    snapshot = quiet_snapshot()
+    snapshot["timetable_automation"].update({
+        "status": "healthy",
+        "last_accepted": {"accepted_at": "2026-12-22T05:10:00+00:00"},
+        "last_attempt": {"outcome": "no_change", "finished_at": "2027-01-02T05:05:00+00:00"},
+    })
+    assert status_digest.problems(snapshot, today) == []
+    assert status_digest.timetable_today_line(snapshot, today) == (
+        "Timetable: current, last updated 22 Dec."
+    )
+
+    # A stale no_change check or failed status must still report the problem.
+    stale = json.loads(json.dumps(snapshot))
+    stale["timetable_automation"]["last_attempt"]["finished_at"] = "2026-12-23T05:05:00+00:00"
+    assert any("last updated 11 days ago (22 Dec)" in line
+               for line in status_digest.problems(stale, today))
+
+    failed = json.loads(json.dumps(snapshot))
+    failed["timetable_automation"]["status"] = "failed"
+    assert any("last updated 11 days ago (22 Dec)" in line
+               for line in status_digest.problems(failed, today))
+
+
+
+def _posts_database(tmp_path, times, failed=()):
+    database = tmp_path / "app_data.db"
+    connection = sqlite3.connect(database)
+    connection.execute(
+        "CREATE TABLE engagement_analytics "
+        "(id INTEGER PRIMARY KEY AUTOINCREMENT, timestamp TEXT, post_uri TEXT)")
+    connection.executemany(
+        "INSERT INTO engagement_analytics (timestamp, post_uri) VALUES (?, ?)",
+        [(moment.isoformat(), "at://post") for moment in times]
+        + [(moment.isoformat(), None) for moment in failed])
+    connection.commit()
+    connection.close()
+    return database
+
+
+def test_posting_interval_is_measured_from_the_latest_posts(tmp_path, monkeypatch):
+    from datetime import timedelta, timezone
+    now = datetime(2027, 1, 1, 8, 0, tzinfo=timezone.utc)
+    # 20-minute posts until midnight, then 30-minute posts: the latest win.
+    older = [now - timedelta(hours=8) - timedelta(minutes=20 * n) for n in range(40)]
+    newer = [now - timedelta(minutes=30 * n) for n in range(16)]
+    monkeypatch.setattr(status_digest, "BOT_DB", _posts_database(tmp_path, older + newer))
+    assert status_digest.posting_interval_minutes(now) == 30
+
+
+def test_posting_interval_ignores_failed_posts_and_one_skipped_slot(tmp_path, monkeypatch):
+    from datetime import timedelta, timezone
+    now = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
+    times = [now - timedelta(minutes=20 * n) for n in range(12) if n != 3]
+    failed = [now - timedelta(minutes=20 * n + 7) for n in range(12)]
+    database = _posts_database(tmp_path, times, failed)
+    monkeypatch.setattr(status_digest, "BOT_DB", database)
+    assert status_digest.posting_interval_minutes(now) == 20
+
+
+def test_posting_interval_is_unknown_without_enough_recent_posts(tmp_path, monkeypatch):
+    from datetime import timedelta, timezone
+    now = datetime(2026, 12, 10, 8, 0, tzinfo=timezone.utc)
+    stale = [now - timedelta(days=3, minutes=20 * n) for n in range(10)]
+    monkeypatch.setattr(status_digest, "BOT_DB", _posts_database(tmp_path, stale))
+    assert status_digest.posting_interval_minutes(now) is None
+    monkeypatch.setattr(status_digest, "BOT_DB", tmp_path / "missing.db")
+    assert status_digest.posting_interval_minutes(now) is None
+
+
+def test_posting_interval_line_appears_only_when_it_changes():
+    lines = status_digest.posting_interval_lines
+    assert lines(30, {"posting_interval_minutes": 20}) == [
+        "Bot: now posting about every 30 minutes (was every 20)."]
+    assert lines(20, {}) == ["Bot: posting about every 20 minutes."]
+    assert lines(30, {"posting_interval_minutes": 30}) == []
+    assert lines(None, {"posting_interval_minutes": 20}) == []
+
+
+def test_daily_message_shows_the_posting_switch_under_today(monkeypatch, tmp_path):
+    monkeypatch.setattr(status_digest, "_current_release_fingerprints", lambda: {})
+    snapshot = quiet_snapshot()
+    state = {**quiet_state(snapshot), "posting_interval_minutes": 20}
+    message = status_digest.daily_message(snapshot, state, date(2027, 1, 2),
+                                          tmp_path, posting_minutes=30)
+    assert "- Bot: now posting about every 30 minutes (was every 20)." in message
+    unchanged = status_digest.daily_message(snapshot, state, date(2027, 1, 2),
+                                            tmp_path, posting_minutes=20)
+    assert "posting about" not in unchanged
+
+
+def test_state_keeps_the_last_known_posting_interval(monkeypatch, tmp_path):
+    monkeypatch.setattr(status_digest, "DAILY_STATE", tmp_path / "state.json")
+    monkeypatch.setattr(status_digest, "_current_release_fingerprints", lambda: {})
+    snapshot = quiet_snapshot()
+    status_digest._write_state(snapshot, {}, 30)
+    saved = json.loads((tmp_path / "state.json").read_text())
+    assert saved["posting_interval_minutes"] == 30
+    status_digest._write_state(snapshot, saved, None)
+    kept = json.loads((tmp_path / "state.json").read_text())
+    assert kept["posting_interval_minutes"] == 30
+
+
+def test_spot_check_count_uses_local_midnight_and_skips_deleted(tmp_path, monkeypatch):
+    path = tmp_path / "reports.db"
+    monkeypatch.setattr(status_digest, "REPORTS_DB", path)
+    today = date(2026, 7, 2)
+    assert status_digest.reports_line(today).endswith(": 0")
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE reports(received_at TEXT, deleted_at TEXT)")
+    conn.executemany("INSERT INTO reports VALUES (?,?)", [
+        ("2026-06-30T23:01:00+00:00", None),
+        ("2026-07-01T23:01:00+00:00", None),
+        ("2026-07-01T10:00:00+00:00", "deleted")])
+    conn.commit()
+    conn.close()
+    assert status_digest.reports_line(today) == "Spot-checks logged yesterday: 1"

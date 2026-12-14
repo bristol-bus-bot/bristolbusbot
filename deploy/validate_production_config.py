@@ -109,6 +109,11 @@ def validate(component: str, root: Path = CONFIG_ROOT,
             and not CARTO_BASEMAP_KEY_RE.fullmatch(
                 values["BBB_CARTO_BASEMAP_KEY"])):
         errors.append("BBB_CARTO_BASEMAP_KEY has an invalid format")
+    if component == "site" and ("BBB_REPORT_SLUG" in values or "BBB_REPORT_TOKEN" in values):
+        if not re.fullmatch(r"[a-z]+-[a-z]+-[a-z]+", values.get("BBB_REPORT_SLUG", "")):
+            errors.append("BBB_REPORT_SLUG must be three lowercase words joined by hyphens")
+        if not re.fullmatch(r"[a-f0-9]{64}", values.get("BBB_REPORT_TOKEN", "")):
+            errors.append("BBB_REPORT_TOKEN must be 64 lowercase hexadecimal characters")
     if component == "social":
         errors.extend(
             f"{key} is not a canonical Slack ID"

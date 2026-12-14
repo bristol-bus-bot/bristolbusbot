@@ -418,7 +418,7 @@ def test_failed_health_switches_back_to_previous_release(monkeypatch, tmp_path):
     remote = FakeRemote()
     health = iter((False, True))
     monkeypatch.setattr(push, "wait_healthy", lambda *_: next(health))
-    monkeypatch.setattr(push, "ensure_no_scheduled_heavy_job", lambda _remote: None)
+    monkeypatch.setattr(push, "ensure_no_scheduled_heavy_job", lambda *_a, **_kw: None)
     monkeypatch.setattr(push, "notify", lambda *_: None)
 
     with pytest.raises(RuntimeError, match="health gate"):
@@ -445,7 +445,7 @@ def test_silent_nonzero_health_exit_triggers_rollback_in_deploy_release(monkeypa
 
     remote = FakeRemote(responder=responder)
     monkeypatch.setattr(push.time, "sleep", lambda _seconds: None)
-    monkeypatch.setattr(push, "ensure_no_scheduled_heavy_job", lambda _remote: None)
+    monkeypatch.setattr(push, "ensure_no_scheduled_heavy_job", lambda *_a, **_kw: None)
     monkeypatch.setattr(push, "notify", lambda *_: None)
     monkeypatch.setattr(push, "report_collector_polls", lambda *_a, **_k: True)
 
@@ -481,19 +481,20 @@ def test_all_deploy_folds_routine_success_into_daily_update(monkeypatch, tmp_pat
     monkeypatch.setattr(
         push,
         "deploy_release",
-        lambda _remote, built, *, notify_success: deployments.append(
-            (built.component, notify_success)),
+        lambda _remote, built, *, notify_success, full_start, override_schedule: deployments.append(
+            (built.component, notify_success, full_start, override_schedule)),
     )
     monkeypatch.setattr(
         push,
         "deploy_tunnel",
         lambda _remote, _workspace, *, notify_success: deployments.append(
-            ("tunnel", notify_success)),
+            ("tunnel", notify_success, False, False)),
     )
     monkeypatch.setattr(push, "notify", lambda _remote, message: messages.append(message))
 
     assert push.main(["--all"]) == 0
-    assert deployments == [(component, False) for component in push.ALL_COMPONENTS]
+    assert deployments == [(component, False, i == 0, False)
+                           for i, component in enumerate(push.ALL_COMPONENTS)]
     assert messages == []
 
 
@@ -756,19 +757,19 @@ def test_check_layout_is_read_only_and_needs_no_clean_tree():
 
 
 
-def test_heavy_deploy_steps_take_the_lock_at_low_priority_with_room_to_finish(monkeypatch, tmp_path):
+@pytest.mark.parametrize("override", [False, True])
+def test_heavy_deploy_steps_take_the_lock_at_low_priority_with_room_to_finish(monkeypatch, tmp_path, override):
     """#143: unpack, verify and package installs never starve the collector."""
     archive = tmp_path / "site.tar.gz"
     archive.write_bytes(b"archive")
     built = push.BuiltRelease("site", "release-1", archive, push.sha256_file(archive))
-    remote = FakeRemote()
+    remote = schedule_remote(3 if override else 59)
     monkeypatch.setattr(push, "wait_healthy", lambda *_: True)
-    monkeypatch.setattr(push, "ensure_no_scheduled_heavy_job", lambda _remote: None)
     monkeypatch.setattr(push, "notify", lambda *_: None)
     reports = []
     monkeypatch.setattr(push, "report_collector_polls", lambda _remote, since: reports.append(since))
 
-    push.deploy_release(remote, built)
+    push.deploy_release(remote, built, override_schedule=override)
 
     heavy = [c for c in remote.commands if c.startswith("/usr/bin/flock")]
     assert len(heavy) == 3                                   # unpack, verify, setup
@@ -831,12 +832,68 @@ def test_a_deploy_does_not_start_when_a_lock_taking_job_is_running_or_due():
     units = push.lock_taking_units()
     output = json.dumps(timers) + NL + "----" + NL + \
         "bbb-timetable-promote@auto.service loaded active running x" + NL
-    assert push.jobs_in_the_way(output, now, units) == [
-        "bbb-timetable-promote@auto.service is running now",
-        "bbb-backup.service is due in 20 minutes",
-    ]
+    assert push.jobs_in_the_way(output, now, units, 20) == (
+        ["bbb-timetable-promote@auto.service is running now"],
+        ["bbb-backup.service is due in 20 minutes"],
+    )
     quiet = json.dumps(timers[1:]) + NL + "----" + NL
-    assert push.jobs_in_the_way(quiet, now, units) == []    # digest takes no lock
+    assert push.jobs_in_the_way(quiet, now, units, 20) == ([], [])    # digest takes no lock
+
+
+def schedule_remote(minutes, active=""):
+    now = 1_795_000_000_000_000
+    due = now + minutes * 60_000_000
+    timers = [{"activates": "bbb-blurb-generate.service", "next": due}]
+    output = f"{now}\n----\n{json.dumps(timers)}\n----\n{active}"
+    return FakeRemote(responder=lambda cmd: (0, output if cmd.startswith("date +%s%6N") else ""))
+
+
+@pytest.mark.parametrize("operation,window", [
+    ("site", 5), ("bot", 5), ("collector", 10), ("pipeline", 10),
+    ("all", 20), ("layout", 30), ("timetable", 60), ("social", 60),
+])
+def test_schedule_estimates_include_the_boundary(operation, window):
+    with pytest.raises(RuntimeError, match=f"{window}-minute window"):
+        push.ensure_no_scheduled_heavy_job(schedule_remote(window), operation)
+    push.ensure_no_scheduled_heavy_job(schedule_remote(window + 1), operation)
+
+
+def test_site_and_timetable_with_the_same_upcoming_job():
+    remote = schedule_remote(59)
+    push.ensure_no_scheduled_heavy_job(remote, "site")
+    with pytest.raises(RuntimeError, match="due in 59 minutes"):
+        push.ensure_no_scheduled_heavy_job(remote, "timetable")
+
+
+def test_override_only_allows_upcoming_jobs(caplog):
+    remote = schedule_remote(3)
+    push.ensure_no_scheduled_heavy_job(remote, "site", override=True)
+    assert "bbb-blurb-generate.service is due in 3 minutes" in caplog.text
+    assert "delayed or skipped" in caplog.text
+    with pytest.raises(RuntimeError, match="due in 3 minutes"):
+        push.ensure_no_scheduled_heavy_job(remote, "site")
+    busy = schedule_remote(3, "bbb-timetable-promote@auto.service loaded activating")
+    with pytest.raises(RuntimeError, match="running now"):
+        push.ensure_no_scheduled_heavy_job(busy, "site", override=True)
+    with pytest.raises(RuntimeError, match="due now"):
+        push.ensure_no_scheduled_heavy_job(schedule_remote(0), "site", override=True)
+    for output in ("", "123----bad----", "123----[]", "123----{}----"):
+        with pytest.raises(RuntimeError, match="deploy not started"):
+            push.ensure_no_scheduled_heavy_job(FakeRemote(output=output), "site", override=True)
+
+
+def test_schedule_plan_and_explicit_override(capsys):
+    assert push.main(["--component", "site", "--dry-run"]) == 0
+    plan = capsys.readouterr().out
+    assert "Check 5 minutes ahead" in plan and "WARNING" not in plan
+    assert push.main(["--all", "--override-schedule", "--dry-run"]) == 0
+    plan = capsys.readouterr().out
+    assert "Check 20 minutes ahead" in plan and "WARNING" in plan
+    for args in (["--check-layout"], ["--component", "tunnel"]):
+        with pytest.raises(SystemExit):
+            push.main([*args, "--override-schedule", "--dry-run"])
+    with pytest.raises(SystemExit):
+        push.main(["--component", "site", "--override", "--dry-run"])
 
 
 def test_the_deploy_refuses_before_uploading_anything(monkeypatch, tmp_path):
@@ -848,13 +905,13 @@ def test_the_deploy_refuses_before_uploading_anything(monkeypatch, tmp_path):
         def run(self, command, check=True, timeout=None):
             self.commands.append(command)
             if command.startswith("date +%s%6N"):
-                due = 1_795_000_000_000_000 + 10 * 60_000_000
+                due = 1_795_000_000_000_000 + 5 * 60_000_000
                 return ("1795000000000000" + NL + "----" + NL + json.dumps(
                     [{"activates": "bbb-backup.service", "next": due}]) + NL + "----" + NL)
             return ""
 
     remote = Busy()
-    with pytest.raises(RuntimeError, match="deploy not started.*bbb-backup.service is due in 10 minutes"):
+    with pytest.raises(RuntimeError, match="deploy not started.*bbb-backup.service is due in 5 minutes"):
         push.deploy_release(remote, built)
     assert not any(command.startswith("UPLOAD") for command in remote.commands)
 
@@ -951,7 +1008,7 @@ def test_an_unchanged_lock_reuses_the_installed_packages_and_a_changed_one_insta
     monkeypatch.setattr(push, "wait_healthy", lambda *_: True)
     monkeypatch.setattr(push, "notify", lambda *_: None)
     monkeypatch.setattr(push, "report_collector_polls", lambda *_a, **_k: True)
-    monkeypatch.setattr(push, "ensure_no_scheduled_heavy_job", lambda _remote: None)
+    monkeypatch.setattr(push, "ensure_no_scheduled_heavy_job", lambda *_a, **_kw: None)
 
     class Pi(FakeRemote):
         def __init__(self, lock_same):
@@ -999,3 +1056,104 @@ def test_collector_health_skips_slow_audit_db_quick_check():
     assert "bbb-verify-collector-state" in command
     assert "--max-poll-age 180" in command
     assert "--skip-audit-check" in command
+
+
+def test_deploy_timetable_checks_schedule_runs_low_priority_and_reports_polls(
+        monkeypatch, tmp_path):
+    source = tmp_path / "timetable.db"
+    source.write_bytes(b"timetable")
+    ensure_calls = []
+    reports = []
+    healthy_checks = []
+
+    class Pi(FakeRemote):
+        def run(self, command, check=True, timeout=None):
+            super().run(command, check=check, timeout=timeout)
+            if command.startswith("date -u"):
+                return "2026-11-20T00:05:55+00:00" + NL
+            return ""
+
+    remote = Pi()
+    monkeypatch.setattr(push, "validate_local_timetable", lambda _path: None)
+    monkeypatch.setattr(
+        push, "ensure_no_scheduled_heavy_job",
+        lambda _remote, operation, **kw: ensure_calls.append(len(remote.commands)))
+    monkeypatch.setattr(
+        push, "wait_healthy",
+        lambda _remote, component: healthy_checks.append(component) or True)
+    monkeypatch.setattr(
+        push, "report_collector_polls",
+        lambda _remote, since: reports.append((len(remote.commands), since)) or True)
+
+    push.deploy_timetable(remote, source)
+
+    assert ensure_calls == [0]
+    date_index = next(i for i, c in enumerate(remote.commands) if c.startswith("date -u"))
+    validate_index = next(i for i, c in enumerate(remote.commands) if "bbb-validate-config pipeline" in c)
+    upload_index = next(i for i, c in enumerate(remote.commands) if c.startswith("UPLOAD "))
+    assert date_index < validate_index < upload_index
+
+    expected_prefix = (
+        f"/usr/bin/flock -w 1800 -E 75 {push.HEAVY_LOCK} "
+        "/usr/bin/ionice -c 3 /usr/bin/nice -n 19 /bin/sh -c "
+    )
+    heavy = [c for c in remote.commands if c.startswith("/usr/bin/flock")]
+    assert len(heavy) == 2
+    for command in heavy:
+        assert command.startswith(expected_prefix)
+        assert remote.timeouts[command] == push.HEAVY_COMMAND_TIMEOUT_SECONDS == 3600
+    assert any("sha256sum" in c for c in heavy)
+    promote_cmd = push.low_priority("sudo -n /usr/local/sbin/bbb-deploy-control timetable-promote")
+    assert promote_cmd in remote.commands
+    assert remote.timeouts[promote_cmd] == push.HEAVY_COMMAND_TIMEOUT_SECONDS
+
+    restarts = [c for c in remote.commands if "bbb-deploy-control restart " in c]
+    assert len(restarts) == 3
+    assert all(not c.startswith("/usr/bin/flock") for c in restarts)
+    assert healthy_checks == ["collector", "site", "bot"]
+    assert reports == [(len(remote.commands), "2026-11-20T00:05:55+00:00")]
+
+
+def test_deploy_timetable_refuses_before_uploading_when_heavy_job_is_due(
+        monkeypatch, tmp_path):
+    source = tmp_path / "timetable.db"
+    source.write_bytes(b"timetable")
+    monkeypatch.setattr(push, "validate_local_timetable", lambda _path: None)
+
+    class Busy(FakeRemote):
+        def run(self, command, check=True, timeout=None):
+            self.commands.append(command)
+            if command.startswith("date +%s%6N"):
+                due = 1_795_000_000_000_000 + 10 * 60_000_000
+                return ("1795000000000000" + NL + "----" + NL + json.dumps(
+                    [{"activates": "bbb-backup.service", "next": due}]) + NL + "----" + NL)
+            return ""
+
+    remote = Busy()
+    with pytest.raises(RuntimeError, match="deploy not started.*bbb-backup.service is due in 10 minutes"):
+        push.deploy_timetable(remote, source)
+    assert not any(command.startswith("UPLOAD") for command in remote.commands)
+    assert not any("bbb-validate-config" in command for command in remote.commands)
+    assert not any("timetable-promote" in command for command in remote.commands)
+
+
+def test_deploy_timetable_rollback_runs_at_low_priority_with_room_to_finish(
+        monkeypatch, tmp_path):
+    source = tmp_path / "timetable.db"
+    source.write_bytes(b"timetable")
+    notifications = []
+    health = iter((True, False, True, True, True))
+
+    remote = FakeRemote()
+    monkeypatch.setattr(push, "validate_local_timetable", lambda _path: None)
+    monkeypatch.setattr(push, "ensure_no_scheduled_heavy_job", lambda *_a, **_kw: None)
+    monkeypatch.setattr(push, "wait_healthy", lambda *_args: next(health))
+    monkeypatch.setattr(push, "notify", lambda _remote, message: notifications.append(message))
+
+    with pytest.raises(RuntimeError, match="site rejected the new timetable"):
+        push.deploy_timetable(remote, source)
+
+    rollback_cmd = push.low_priority("sudo -n /usr/local/sbin/bbb-deploy-control timetable-rollback")
+    assert rollback_cmd in remote.commands
+    assert remote.timeouts[rollback_cmd] == push.HEAVY_COMMAND_TIMEOUT_SECONDS
+    assert notifications == [":warning: BristolBusBot timetable rejected; previous database restored"]

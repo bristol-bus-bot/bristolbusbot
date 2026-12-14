@@ -14,6 +14,12 @@ sys.path.insert(0, str(SOCIAL))
 
 import build_pack  # noqa: E402
 
+try:
+    from collector import audit_db  # noqa: E402
+except ModuleNotFoundError:
+    sys.path.insert(0, str(SOCIAL.parent / "collector" / "src"))
+    from collector import audit_db  # noqa: E402
+
 
 def audit_payload(*, gap: bool = False, readings: int = 200):
     days = []
@@ -498,3 +504,68 @@ def test_christmas_week_reconciles_frozen_delays_without_christmas_day_rows():
     with pytest.raises(ValueError, match="20261225"):
         build_pack.build_distribution(conn, payload, week)
 
+
+def test_recent_departures_uses_service_date_index_and_excludes_origins():
+    conn = audit_db.connect(":memory:")
+    rows = [
+        # Older than 2 days before eventTimestamp -> excluded
+        ("20260601", "FBRI", "75", "T-OLD", "J-OLD", 2, "0100BRP",
+         "2026-06-01T12:00:00+01:00", 111, 1, 25, "2026-06-01T12:00:00Z",
+         "FBRI-OLD", 0),
+        # Origin row on the same day -> excluded
+        ("20260726", "FBRI", "75", "T-ORIG", "J-ORIG", 1, "0100BRP",
+         "2026-07-26T12:10:00+01:00", 222, 1, 25, "2026-07-26T12:10:00Z",
+         "FBRI-ORIG", 1),
+        # Post-midnight observation on UK service day 20260725 -> included
+        ("20260725", "FBRI", "75", "T-NIGHT", "J-NIGHT", 3, "0100BRP",
+         "2026-07-26T00:15:00+01:00", 444, 0, 25, "2026-07-26T00:15:00+01:00",
+         "FBRI-NIGHT", 0),
+        # Current post's observation -> included and matched
+        ("20260726", "FBRI", "75", "T-CUR", "J-1", 4, "0100BRP",
+         "2026-07-26T13:30:00+01:00", 330, 0, 25, "2026-07-26T12:30:00Z",
+         "FBRI-100", 0),
+    ]
+    conn.executemany(
+        """INSERT INTO timepoint_observations
+               (service_date, operator, route, trip_id, siri_journey_ref,
+                stop_sequence, stop_code, scheduled_local, observed_delay_s,
+                on_time, gps_distance_m, recorded_at, vehicle_ref, is_origin)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        rows,
+    )
+    conn.commit()
+
+    post = recent_payload()["posts"][0]
+    traced: list[str] = []
+    conn.set_trace_callback(traced.append)
+    departures = build_pack._recent_departures(conn, post)
+    conn.set_trace_callback(None)
+
+    select_sql = next(
+        sql for sql in traced
+        if "SELECT" in sql.upper() and "timepoint_observations" in sql
+    )
+    plan = " | ".join(
+        str(row[3])
+        for row in conn.execute(f"EXPLAIN QUERY PLAN {select_sql}").fetchall()
+    )
+    assert "SCAN timepoint_observations" not in plan
+    assert "SEARCH timepoint_observations USING" in plan
+    assert "service_date" in plan
+
+    assert departures == [
+        {"delaySeconds": 444},
+        {"delaySeconds": 330, "isCurrent": True},
+    ]
+
+    # Post shortly after midnight BST still includes UK service day 20260725.
+    midnight_post = {
+        **post,
+        "eventTimestamp": "2026-07-26T00:30:00+01:00",
+        "journeyRef": "J-NIGHT",
+        "vehicleRef": "FBRI-NIGHT",
+        "delaySeconds": 444,
+    }
+    assert build_pack._recent_departures(conn, midnight_post) == [
+        {"delaySeconds": 444, "isCurrent": True},
+    ]

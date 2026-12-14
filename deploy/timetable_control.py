@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -10,6 +11,7 @@ import sqlite3
 import sys
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Mapping
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -293,9 +295,27 @@ def validate(path: Path, *, today: date | None = None,
     return result
 
 
-def promote(root: Path = ROOT) -> dict[str, object]:
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while block := source.read(1024 * 1024):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def promote(root: Path = ROOT, *,
+            prevalidated_sha256: str | None = None,
+            prevalidated_result: Mapping[str, object] | None = None) -> dict[str, object]:
     live, upload, previous, _ = paths(root)
-    result = validate(upload)
+    if upload.is_symlink() or not upload.is_file():
+        raise RuntimeError(f"timetable is not a regular file: {upload}")
+    if prevalidated_sha256 is not None and prevalidated_result is not None:
+        actual_sha256 = _sha256_file(upload)
+        if actual_sha256 != prevalidated_sha256:
+            raise RuntimeError("staged timetable digest mismatch")
+        result = dict(prevalidated_result)
+    else:
+        result = validate(upload)
     root.mkdir(parents=True, exist_ok=True, mode=0o750)
     previous.unlink(missing_ok=True)
     if live.exists():

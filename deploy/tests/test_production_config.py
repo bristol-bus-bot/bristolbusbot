@@ -18,7 +18,7 @@ def write_env(root: Path, component: str, extra: dict[str, str] | None = None) -
             "BBB_SOCIAL_ALLOWED_USER_ID": "U12345678",
         })
         (root / "social-slack.token").write_text(
-            "xoxb-test-token-123456789\n", encoding="utf-8")
+            "xoxb-test-token-123456789\n", encoding="utf-8")  # scan-secrets: allow (dummy)
     values.update(extra or {})
     (root / f"{component}.env").write_text(
         "\n".join(f"{key}={value}" for key, value in values.items()), encoding="utf-8")
@@ -63,3 +63,14 @@ def test_can_validate_a_root_owned_candidate_file(tmp_path, monkeypatch):
     candidate = tmp_path / "candidate.env"
     (tmp_path / "bot.env").replace(candidate)
     assert config.validate("bot", tmp_path, candidate) is None
+
+
+def test_report_settings_are_optional_as_a_pair(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "validate_private_file", lambda path: None)
+    settings = {"BBB_REPORT_SLUG": "test-only-page", "BBB_REPORT_TOKEN": "a" * 64}
+    write_env(tmp_path, "site", settings)
+    config.validate("site", tmp_path)
+    for key in settings:
+        write_env(tmp_path, "site", {**settings, key: "invalid"})
+        with pytest.raises(RuntimeError, match=key):
+            config.validate("site", tmp_path)

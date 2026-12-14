@@ -69,12 +69,15 @@ class RouteSplit:
 
 
 def _served(counts):
-    return {area for area, n in counts.items() if n >= SERVED_SHARE * sum(counts.values())}
+    total = sum(counts.values())
+    if total <= 0:
+        return set()
+    return {area for area, n in counts.items() if area and n >= SERVED_SHARE * total}
 
 
 def _components(profiles):
     """Group route IDs whose served areas overlap; returns lists of IDs."""
-    served = {rid: _served(counts) for rid, counts in profiles.items() if counts}
+    served = {rid: _served(counts) for rid, counts in profiles.items() if sum(counts.values()) > 0}
     parent = {rid: rid for rid in served}
 
     def find(rid):
@@ -186,7 +189,10 @@ def build(conn, geo_index=None, *, window_days=WINDOW_DAYS):
     starts = defaultdict(lambda: defaultdict(Counter))
     for operator, route, route_id, stop_code, count in groups:
         area = split._stop_area(stop_code)
-        starts[(operator, route)][route_id][area] += count if area else 0
+        if area:
+            starts[(operator, route)][route_id][area] += count
+        else:
+            starts[(operator, route)][route_id]
 
     # Cheap first pass: only numbers whose routes start in separate places
     # need their readings checked.
@@ -205,7 +211,11 @@ def build(conn, geo_index=None, *, window_days=WINDOW_DAYS):
         shared.add((operator, route))
         for ids in components:
             total = sum((profiles[rid] for rid in ids), Counter())
+            if not total:
+                continue
             label = total.most_common(1)[0][0]
+            if not label:
+                continue
             for rid in ids:
                 route_area[(operator, route, rid)] = label
                 for area in _served(profiles[rid]):

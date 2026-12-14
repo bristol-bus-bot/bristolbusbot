@@ -192,6 +192,7 @@ def distribute() -> None:
 
 def main() -> int:
     fix = "--fix" in sys.argv
+    ok = True
     if fix:
         try:
             from dotenv import load_dotenv
@@ -199,17 +200,19 @@ def main() -> int:
         except ImportError:
             pass
         live_fleet = FLEET if FLEET.exists() else SITE / "fbribuses.json"
-        run_step("fleet shadow candidate (bustimes.org)", [
+        if not run_step("fleet shadow candidate (bustimes.org)", [
             "update_fleet_data.py",
             "--live", str(live_fleet),
             "--candidate", str(FLEET_CANDIDATE),
             "--report", str(FLEET_REPORT),
-        ])
+        ]):
+            ok = False
         print("\n(skipping direct blurb generation: use the Pi's pending-review "
               "workflow; this command cannot publish descriptions)")
         gtfs = Path(os.getenv("BBB_GTFS_DIR", HERE / "itm_south_west_gtfs"))
         if (gtfs / "shapes.txt").exists() and os.getenv("BBB_TIMETABLE_DB"):
-            run_step("route shapes import", ["import_shapes.py"])
+            if not run_step("route shapes import", ["import_shapes.py"]):
+                ok = False
         else:
             print("\n(skipping shapes: need shapes.txt in BBB_GTFS_DIR and "
                   "BBB_TIMETABLE_DB set)")
@@ -220,7 +223,7 @@ def main() -> int:
     print("=" * 60)
     print(json.dumps(report, indent=2))
     (HERE / "enrichment_report.json").write_text(json.dumps(report, indent=2))
-    return 0
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":

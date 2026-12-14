@@ -2,7 +2,7 @@
 Description=Publish descriptions that passed their automatic checks
 
 [Timer]
-OnCalendar=*-*-* 01:45:00
+OnCalendar=*-*-* 00:30:00 UTC
 Persistent=true
 AccuracySec=1min
 RandomizedDelaySec=5min

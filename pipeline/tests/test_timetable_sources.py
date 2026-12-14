@@ -152,8 +152,8 @@ def test_first_txc_failure_preserves_previous_complete_cache(
     monkeypatch.setattr(first_txc, "API_KEY", "test-key")
     monkeypatch.setattr(first_txc, "OUT_DIR", destination)
     monkeypatch.setattr(first_txc, "list_datasets", lambda _session: [
-        {"id": 1, "name": "one", "url": "https://example.invalid/one"},
-        {"id": 2, "name": "two", "url": "https://example.invalid/two"},
+        {"id": 1, "name": "one", "url": "https://data.bus-data.dft.gov.uk/timetable/dataset/1/download/"},
+        {"id": 2, "name": "two", "url": "https://data.bus-data.dft.gov.uk/timetable/dataset/2/download/"},
     ])
 
     def fail_second(_session, _url, output):
@@ -182,8 +182,8 @@ def test_first_txc_success_replaces_cache_as_one_complete_set(
     monkeypatch.setattr(first_txc, "API_KEY", "test-key")
     monkeypatch.setattr(first_txc, "OUT_DIR", destination)
     monkeypatch.setattr(first_txc, "list_datasets", lambda _session: [
-        {"id": 10, "name": "ten", "url": "https://example.invalid/ten"},
-        {"id": 20, "name": "twenty", "url": "https://example.invalid/twenty"},
+        {"id": 10, "name": "ten", "url": "https://data.bus-data.dft.gov.uk/timetable/dataset/10/download/"},
+        {"id": 20, "name": "twenty", "url": "https://data.bus-data.dft.gov.uk/timetable/dataset/20/download/"},
     ])
 
     def download(_session, _url, output):

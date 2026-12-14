@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-11-20T20:04:21Z",
+  "updated_at": "2026-12-09T23:20:23Z",
   "facts": [
     {
       "id": "bristol-single-fare-2026",
@@ -50,6 +50,20 @@
         "title": "Tap On, Tap Off fares",
         "url": "https://www.firstbus.co.uk/bristol-bath-and-west/tickets/tap-tap",
         "verified_on": "2026-11-20"
+      },
+      "verification": {
+        "checked_on": "2026-12-09",
+        "result": "unverified",
+        "method": "requirements",
+        "url": "https://www.firstbus.co.uk/bristol-bath-and-west/tickets/tap-tap",
+        "matched": {
+          "£2.60 fare": "£2.60",
+          "adult single": "adult single"
+        },
+        "missing": [
+          "Bristol fare zone"
+        ],
+        "reason": "not found in the source: Bristol fare zone"
       }
     },
     {

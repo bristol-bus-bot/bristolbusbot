@@ -7,6 +7,149 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
+stage_incoming_nofollow() {
+    /usr/bin/python3 - "$1" "$2" "@BBB_DEPLOY_USER@" "${3:-1}" "${4:-}" <<'PY'
+import grp
+import os
+import pwd
+import re
+import secrets
+import stat
+import sys
+
+MAX_BYTES = 1024 * 1024
+TOKEN_PATTERNS = {
+    "API_AUTH_TOKEN": re.compile(r"[A-Za-z0-9_-]{32,}"),
+    "BBB_CARTO_BASEMAP_KEY": re.compile(r"[A-Za-z0-9._~-]{16,512}"),
+}
+
+
+def main():
+    if len(sys.argv) != 6:
+        print(
+            "usage: stage_incoming_nofollow <src> <dest> <user> <require_0600> <env_var>",
+            file=sys.stderr,
+        )
+        return 1
+
+    source_path, dest_path, deploy_user, require_0600, env_var = sys.argv[1:6]
+    if require_0600 not in ("0", "1"):
+        print("invalid require_0600 flag", file=sys.stderr)
+        return 1
+    if env_var and env_var not in TOKEN_PATTERNS:
+        print("unsupported env validation key", file=sys.stderr)
+        return 1
+
+    try:
+        expected_uid = pwd.getpwnam(deploy_user).pw_uid
+    except KeyError:
+        print("unknown deploy user", file=sys.stderr)
+        return 1
+
+    read_flags = os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0)
+    try:
+        in_fd = os.open(source_path, read_flags)
+    except OSError as exc:
+        print(f"refusing incoming file: {exc}", file=sys.stderr)
+        return 1
+
+    try:
+        st = os.fstat(in_fd)
+        if not stat.S_ISREG(st.st_mode):
+            print("incoming file is not a regular file", file=sys.stderr)
+            return 1
+        if st.st_uid != expected_uid:
+            print("incoming file has unexpected owner", file=sys.stderr)
+            return 1
+        if require_0600 == "1" and stat.S_IMODE(st.st_mode) != 0o600:
+            print("incoming file must have mode 0600", file=sys.stderr)
+            return 1
+        if st.st_size > MAX_BYTES:
+            print("incoming file exceeds size limit", file=sys.stderr)
+            return 1
+
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(in_fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_BYTES:
+                print("incoming file exceeds size limit", file=sys.stderr)
+                return 1
+            chunks.append(chunk)
+        data = b"".join(chunks)
+    finally:
+        os.close(in_fd)
+
+    if env_var:
+        if b"\x00" in data:
+            print(f"candidate {env_var} file contains NUL bytes", file=sys.stderr)
+            return 65
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            print(f"candidate {env_var} file is not valid UTF-8", file=sys.stderr)
+            return 65
+        prefix = f"{env_var}="
+        matches = [line for line in text.split("\n") if line.startswith(prefix)]
+        if len(matches) != 1:
+            print(f"candidate {env_var} assignment missing or duplicated", file=sys.stderr)
+            return 65
+        value = matches[0][len(prefix):]
+        if not TOKEN_PATTERNS[env_var].fullmatch(value):
+            print(f"candidate {env_var} has an invalid format", file=sys.stderr)
+            return 65
+
+    dest_dir = os.path.dirname(dest_path) or "."
+    dest_name = os.path.basename(dest_path)
+    out_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+    temp_path = os.path.join(
+        dest_dir, f".{dest_name}.tmp.{os.getpid()}.{secrets.token_hex(6)}"
+    )
+    try:
+        out_fd = os.open(temp_path, out_flags, 0o600)
+    except OSError as exc:
+        print(f"failed to create staged file: {exc}", file=sys.stderr)
+        return 1
+
+    replaced = False
+    try:
+        try:
+            view = memoryview(data)
+            while view:
+                written = os.write(out_fd, view)
+                if written <= 0:
+                    raise OSError("short write while staging file")
+                view = view[written:]
+            if os.geteuid() == 0:
+                deploy_gid = grp.getgrnam(deploy_user).gr_gid
+                os.fchown(out_fd, 0, deploy_gid)
+            os.fchmod(out_fd, 0o640)
+            os.fsync(out_fd)
+        finally:
+            os.close(out_fd)
+        os.replace(temp_path, dest_path)
+        replaced = True
+    except (OSError, KeyError) as exc:
+        print(f"failed to stage file atomically: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        if not replaced:
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+PY
+}
+
 action=${1:-}
 component=${2:-}
 case "$action:$component" in
@@ -140,25 +283,13 @@ case "$action:$component" in
         target=/etc/bristolbusbot/bot.env
         candidate=/etc/bristolbusbot/bot.env.token-new
         previous=/etc/bristolbusbot/bot.env.token-previous
-        test -f "$source"
-        test ! -L "$source"
-        test "$(stat -c %U "$source")" = @BBB_DEPLOY_USER@
-        test "$(stat -c %a "$source")" = 600
         test -f "$target"
         test ! -L "$target"
         test ! -e "$previous"
-        test "$(grep -c '^API_AUTH_TOKEN=' "$source")" -eq 1
-        token=$(/usr/bin/sed -n 's/^API_AUTH_TOKEN=//p' "$source")
-        test "${#token}" -ge 32
-        case "$token" in
-            *[!A-Za-z0-9_-]*)
-                echo "candidate bot token contains unsupported characters" >&2
-                exit 65
-                ;;
-        esac
+        test ! -L "$previous"
 
         rm -f "$candidate"
-        install -o root -g @BBB_DEPLOY_USER@ -m 0640 "$source" "$candidate"
+        stage_incoming_nofollow "$source" "$candidate" 1 API_AUTH_TOKEN
         if ! /usr/local/libexec/bbb-validate-config bot --file "$candidate" >/dev/null; then
             rm -f "$candidate" "$source"
             exit 65
@@ -206,26 +337,13 @@ case "$action:$component" in
         target=/etc/bristolbusbot/site.env
         candidate=/etc/bristolbusbot/site.env.carto-new
         previous=/etc/bristolbusbot/site.env.carto-previous
-        test -f "$source"
-        test ! -L "$source"
-        test "$(stat -c %U "$source")" = @BBB_DEPLOY_USER@
-        test "$(stat -c %a "$source")" = 600
         test -f "$target"
         test ! -L "$target"
         test ! -e "$previous"
-        test "$(grep -c '^BBB_CARTO_BASEMAP_KEY=' "$source")" -eq 1
-        key=$(/usr/bin/sed -n 's/^BBB_CARTO_BASEMAP_KEY=//p' "$source")
-        test "${#key}" -ge 16
-        test "${#key}" -le 512
-        case "$key" in
-            *[!A-Za-z0-9._~-]*)
-                echo "candidate CARTO key has an invalid format" >&2
-                exit 65
-                ;;
-        esac
+        test ! -L "$previous"
 
         rm -f "$candidate"
-        install -o root -g @BBB_DEPLOY_USER@ -m 0640 "$source" "$candidate"
+        stage_incoming_nofollow "$source" "$candidate" 1 BBB_CARTO_BASEMAP_KEY
         if ! /usr/local/libexec/bbb-validate-config site \
                 --file "$candidate" >/dev/null; then
             rm -f "$candidate" "$source"
@@ -345,12 +463,19 @@ case "$action:$component" in
         source=@BBB_DEPLOY_BASE@/incoming/tunnel-config.yml
         target=/etc/bristolbusbot/cloudflared/config.yml
         previous=/etc/bristolbusbot/cloudflared/config.yml.previous
-        test -f "$source"
-        test ! -L "$source"
-        test "$(stat -c %U "$source")" = @BBB_DEPLOY_USER@
-        /usr/local/bin/cloudflared tunnel ingress validate --config "$source"
-        cp -p "$target" "$previous"
-        install -o root -g @BBB_DEPLOY_USER@ -m 0640 "$source" "$target.new"
+        test -f "$target"
+        test ! -L "$target"
+        test ! -L "$previous"
+        rm -f "$target.new"
+        stage_incoming_nofollow "$source" "$target.new" 0
+        if ! /usr/local/bin/cloudflared tunnel ingress validate --config "$target.new"; then
+            rm -f "$target.new"
+            exit 1
+        fi
+        if ! cp -p "$target" "$previous"; then
+            rm -f "$target.new"
+            exit 1
+        fi
         mv -f "$target.new" "$target"
         rm -f "$source"
         exec /usr/bin/systemctl restart bbb-tunnel.service

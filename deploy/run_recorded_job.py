@@ -97,6 +97,8 @@ def main() -> int:
         payload["last_result"] = "skipped"
         payload["last_skipped_at"] = payload["last_finished_at"]
         payload.pop("failure_code", None)
+        payload.pop("failure_reason", None)
+        payload["consecutive_failures"] = 0
         code = 0
     else:
         payload["last_result"] = "failure"

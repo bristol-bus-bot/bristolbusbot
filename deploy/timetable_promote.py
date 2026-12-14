@@ -536,7 +536,8 @@ class TimetablePromoter:
             save_live_baseline(
                 self.config.monitoring_root, self.config.live_root / "timetable.db",
                 candidate.validation,
-                lambda path: shutil.copyfile(candidate.summary, path))
+                lambda path: shutil.copyfile(candidate.summary, path),
+                gid=self.gid)
         except OSError:
             pass
 
@@ -742,7 +743,11 @@ class TimetablePromoter:
         try:
             self.stage(candidate)
             self.fault("before_replace")
-            promoted_result = promote(self.config.live_root)
+            promoted_result = promote(
+                self.config.live_root,
+                prevalidated_sha256=candidate.sha256,
+                prevalidated_result=candidate.validation,
+            )
             promoted = True
             self.fault("after_replace")
             if promoted_result != candidate.validation \

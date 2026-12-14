@@ -34,6 +34,14 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
+try:
+    from audit_operators import SHOW_OPERATORS
+except ImportError:
+    if __package__:
+        from .audit_operators import SHOW_OPERATORS
+    else:
+        from collector.operator_registry import SHOW_OPERATORS
+
 DISTANCE_GATE_M = 150
 MIN_JOURNEYS = 30
 LOST_S = 120
@@ -102,18 +110,26 @@ def route_adjacency(timetable, wanted):
     """
     if not wanted or not has_tables(timetable, "routes", "agency", "stops"):
         return {}
+    operators = sorted(SHOW_OPERATORS)
+    allowed = set(operators)
     by_route = defaultdict(list)
     for key in wanted:
-        by_route[(key[0], key[1])].append(key)
+        if key[0] in allowed:
+            by_route[(key[0], key[1])].append(key)
+    if not by_route or not operators:
+        return {}
+    placeholders = ",".join("?" for _ in operators)
     verdicts = defaultdict(set)
     rows = timetable.execute(
-        """SELECT a.agency_noc, r.route_short_name, t.trip_id, t.direction_id, s.stop_code
-             FROM trips t JOIN routes r ON r.route_id = t.route_id
-             JOIN agency a ON a.agency_id = r.agency_id
-             JOIN stop_times st ON st.trip_id = t.trip_id
-             JOIN stops s ON s.stop_id = st.stop_id
-            WHERE COALESCE(st.timepoint, 1) = 1
-            ORDER BY t.trip_id, st.stop_sequence""")
+        f"""SELECT a.agency_noc, r.route_short_name, t.trip_id, t.direction_id, s.stop_code
+              FROM trips t JOIN routes r ON r.route_id = t.route_id
+              JOIN agency a ON a.agency_id = r.agency_id
+              JOIN stop_times st ON st.trip_id = t.trip_id
+              JOIN stops s ON s.stop_id = st.stop_id
+             WHERE a.agency_noc IN ({placeholders})
+               AND COALESCE(st.timepoint, 1) = 1
+             ORDER BY t.trip_id, st.stop_sequence""",
+        operators)
 
     def judge(route, direction, codes):
         if route not in by_route:

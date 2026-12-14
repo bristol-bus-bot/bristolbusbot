@@ -240,9 +240,9 @@ class BristolBusBot {
     private startMonitoringLoop(): void {
         logger.info('🔍 Starting main bus monitoring loop...');
 
-        // Christmas Day and Boxing Day have no buses. The check runs every
-        // minute, not only at startup, so monitoring pauses and resumes at
-        // midnight and each greeting posts once per day across restarts.
+        // Christmas Day has no buses, so monitoring and periodic posting pause.
+        // Boxing Day runs a holiday timetable with normal monitoring and posting
+        // plus one greeting. Checked every minute so midnight and restarts work.
         this.holidaySchedule = new HolidaySchedule(
             join(dirname(this.config.ai.editorialUsagePath), 'holiday-posts.json'),
             {
@@ -288,7 +288,7 @@ class BristolBusBot {
         });
     }
 
-    /** Start reading bus events (normal days). */
+    /** Start reading bus events (normal days, including Boxing Day). */
     private startIngest(): void {
         // The bot reads the collector's events; the collector is the only
         // process that talks to BODS.
@@ -312,6 +312,7 @@ class BristolBusBot {
                 event => this.eventReader?.isObservationPublishable(event) ?? false);
             this.socialMediaManager.setStoryProvider(
                 () => this.eventReader?.getCurrentStories() ?? []);
+            this.socialMediaManager.setPeriodicPostingPaused(false);
             logger.info('Ingest: collector events', { liveDbPath, operators });
             if ((process.env.RARE_WORKING_SHADOW || '').toLowerCase() === 'true') {
                 const snapshotPath = process.env.AUDIT_INTEGRATION_PATH
@@ -336,6 +337,7 @@ class BristolBusBot {
         this.eventReader = null;
         this.rareWorkingShadowReader?.stop();
         this.rareWorkingShadowReader = null;
+        this.socialMediaManager.setPeriodicPostingPaused(true);
     }
 
     /**

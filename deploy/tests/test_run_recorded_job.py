@@ -76,3 +76,36 @@ def test_free_text_never_becomes_a_reason(tmp_path):
     assert run_recorded_job.read_reason(path) is None
     path.write_text("disk_full\n", encoding="utf-8")
     assert run_recorded_job.read_reason(path) == "disk_full"
+
+
+def test_application_skip_clears_failure_reason_and_consecutive_failures(
+        tmp_path, monkeypatch):
+    import os
+
+    def failing(*_args, **_kwargs):
+        Path(os.environ["BBB_JOB_REASON_FILE"]).write_text("disk_full\n", encoding="utf-8")
+        return subprocess.CompletedProcess([], 1)
+
+    argv = [
+        "bbb-run-recorded-job", "--name", "backup",
+        "--state-dir", str(tmp_path), "--skip-exit-code", "75", "--", "x",
+    ]
+    monkeypatch.setattr(subprocess, "run", failing)
+    monkeypatch.setattr(sys, "argv", argv)
+    assert run_recorded_job.main() == 1
+    failed_state = json.loads((tmp_path / "backup.json").read_text(encoding="utf-8"))
+    assert failed_state["failure_reason"] == "disk_full"
+    assert failed_state["consecutive_failures"] == 1
+
+    monkeypatch.setattr(
+        subprocess, "run",
+        lambda *_args, **_kwargs: subprocess.CompletedProcess([], 75),
+    )
+    monkeypatch.setattr(sys, "argv", argv)
+    assert run_recorded_job.main() == 0
+    skipped_state = json.loads((tmp_path / "backup.json").read_text(encoding="utf-8"))
+    assert skipped_state["last_result"] == "skipped"
+    assert skipped_state["exit_code"] == 75
+    assert "failure_code" not in skipped_state
+    assert "failure_reason" not in skipped_state
+    assert skipped_state["consecutive_failures"] == 0

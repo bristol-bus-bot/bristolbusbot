@@ -2,7 +2,7 @@
 import json
 import re
 
-from app.services.route_pages import RoutePages, slugify
+from app.services.route_pages import RoutePages, _in_ten, slugify
 
 from test_audit_integration import SLUG, install_snapshot
 
@@ -179,3 +179,27 @@ def test_older_files_without_the_estimate_show_zero(app, client, tmp_path):
     html = client.get("/routes/first/75").get_data(as_text=True)
     assert "<strong>2</strong><span>very likely didn't run</span>" in html
     assert "<strong>0</strong><span>bus was on another journey (estimate)</span>" in html
+
+
+def test_in_ten_rounds_half_up_to_match_audit_site(tmp_path):
+    assert _in_ten(5.0) == 1
+    assert _in_ten(25.0) == 3
+    assert _in_ten(45.0) == 5
+    assert _in_ten(65.0) == 7
+    assert _in_ten(85.0) == 9
+    assert _in_ten(64.9) == 6
+
+    folder = tmp_path / "audit_site"
+    folder.mkdir()
+    (folder / "audit_summary.json").write_text(json.dumps({
+        "operators": [{"code": "FBRI", "name": "First Bristol"}],
+        "period": {"from": "20261004", "to": "20261031", "by_operator": {
+            "FBRI": {"routes": [route_row("75", on_time_pct=65.0, readings_in_gate=1000,
+                                          on_time=650, early=100, late=250, very_late=50)]},
+        }},
+    }), encoding="utf-8")
+
+    page = RoutePages(str(folder)).page("first", "75")
+    assert page is not None
+    assert page["in_ten"] == 7
+    assert page["late_in_ten"] == 3
