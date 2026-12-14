@@ -16,7 +16,9 @@ _QUERY = """
 SELECT v.vehicle_ref, v.operator_ref, v.line, v.destination, v.delay_seconds,
        v.origin_aimed_departure, v.stop_code AS current_stop_code,
        v.stop_sequence AS current_seq, v.distance_m,
-       st.arrival_time, st.departure_time, st.stop_sequence AS target_seq
+       st.arrival_time, st.departure_time, st.stop_sequence AS target_seq,
+       (SELECT first.departure_time FROM stop_times first
+        WHERE first.trip_id = st.trip_id ORDER BY first.stop_sequence LIMIT 1) AS first_departure
 FROM vehicles v
 JOIN stop_times st ON st.trip_id = v.trip_id
 JOIN stops s ON s.stop_id = st.stop_id
@@ -51,7 +53,7 @@ def departures_for_stop(live_conn, gtfs_conn, stop_code: str,
     finally:
         live_conn.execute("DETACH DATABASE gtfs")
 
-    departures = []
+    timed_departures = []
     for r in rows:
         eta = _eta(r, now_local)
         if eta is None:
@@ -60,7 +62,7 @@ def departures_for_stop(live_conn, gtfs_conn, stop_code: str,
         if not (ETA_MIN <= eta_mins <= ETA_MAX):
             continue
         current_name = _stop_name(gtfs_conn, r["current_stop_code"])
-        departures.append({
+        timed_departures.append((eta_dt_local.timestamp(), {
             "line": r["line"],
             "destination": r["destination"] or "Unknown",
             "eta_mins": eta_mins,
@@ -70,13 +72,13 @@ def departures_for_stop(live_conn, gtfs_conn, stop_code: str,
             "source": "live",
             "vehicleRef": r["vehicle_ref"],
             "operator": r["operator_ref"] or "",
-        })
+        }))
 
-    departures.sort(key=lambda d: d["eta_dt_iso"])
+    timed_departures.sort(key=lambda item: item[0])
     return {
         "stop_code": stop_code,
         "stop_name": stop["stop_name"] or stop_code,
-        "departures": departures[:MAX_RESULTS],
+        "departures": [row for _, row in timed_departures[:MAX_RESULTS]],
         "last_updated": now_local.strftime("%Y-%m-%d %H:%M:%S %Z"),
     }
 
@@ -84,13 +86,22 @@ def departures_for_stop(live_conn, gtfs_conn, stop_code: str,
 def _eta(row, now_local: datetime):
     """Scheduled arrival (>24:00-aware, anchored on the journey's origin)
     plus the vehicle's current observed delay."""
-    from collector.timeparse import parse_iso_utc, parse_schedule_time
+    from collector.timeparse import (
+        gtfs_seconds, parse_iso_utc, parse_schedule_time, scheduled_local, service_midnight,
+    )
     origin_local_utc = parse_iso_utc(row["origin_aimed_departure"])
     if origin_local_utc is None:
         return None
     origin_local = origin_local_utc.astimezone(LDN)
     sched_str = row["arrival_time"] or row["departure_time"]
-    sched_local = parse_schedule_time(sched_str, origin_local, LDN)
+    # The first stop anchors 24:xx trips on the previous service day.
+    # Comparing local clock readings alone also fails in the repeated hour.
+    first = gtfs_seconds(row["first_departure"])
+    target = gtfs_seconds(sched_str)
+    if first is not None and target is not None and target >= first:
+        sched_local = scheduled_local(service_midnight(origin_local, first), target)
+    else:
+        sched_local = parse_schedule_time(sched_str, origin_local, LDN)
     if sched_local is None:
         return None
     # Add and subtract real instants: same-zone datetime arithmetic is

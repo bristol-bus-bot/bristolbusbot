@@ -13,7 +13,8 @@ import json
 import signal
 import sqlite3
 import time
-from dataclasses import replace
+from collections import defaultdict
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from urllib.parse import quote
 from xml.parsers.expat import ExpatError
@@ -30,12 +31,13 @@ from .delay import (classify_event, closest_stop, live_estimate_result,
                     SANITY_MAX_S, SANITY_MIN_S)
 from .geo import BoundaryFilter
 from .matching import explain_match, match_vehicle
+from .operator_registry import BY_CODE
 from .siri import (activities_from_xmltodict, anchor_departure_local,
-                   clean_destination, extract_snapshot)
+                   clean_destination, extract_snapshot, get_nested_value)
 from .sirisx import in_scope, parse_situations
 from .secret_filter import install_query_secret_filter, redact_query_secrets
 from .systemd_watchdog import notify_watchdog
-from .timeparse import gtfs_seconds, scheduled_local, service_midnight
+from .timeparse import gtfs_seconds, parse_iso_utc, scheduled_local, service_midnight
 
 logger = logging.getLogger("collector")
 
@@ -383,6 +385,43 @@ def _parse_siri_xml(xml, feed_name: str) -> dict | None:
     return doc
 
 
+@dataclass
+class _PositionAges:
+    """Counts per registered operator, with no vehicle or journey identifiers."""
+
+    local: int = 0
+    recent_local: int = 0
+    matched: int = 0
+    recent_matched: int = 0
+    stale: int = 0
+    newest_s: int | None = None
+    youngest_stale_s: int | None = None
+    oldest_stale_s: int | None = None
+
+    def record(self, age: float, stale: bool) -> None:
+        seconds = int(age)
+        if self.newest_s is None or seconds < self.newest_s:
+            self.newest_s = seconds
+        if stale:
+            self.stale += 1
+            if self.youngest_stale_s is None or seconds < self.youngest_stale_s:
+                self.youngest_stale_s = seconds
+            if self.oldest_stale_s is None or seconds > self.oldest_stale_s:
+                self.oldest_stale_s = seconds
+
+
+def _response_age(doc: dict, now: datetime) -> int | None:
+    """A fresh delivery can still carry old positions. Never use it to date a bus."""
+    value = get_nested_value(doc, "Siri/ServiceDelivery/ResponseTimestamp")
+    if not isinstance(value, str):
+        return None
+    try:
+        timestamp = parse_iso_utc(value)
+    except OverflowError:
+        return None
+    return int((now - timestamp).total_seconds()) if timestamp else None
+
+
 def vm_cycle(fetch, tt_cur, live_conn, audit_conn, boundary: BoundaryFilter,
              cfg: Config, target_tz, now_utc: datetime | None = None,
              clock_trips: ClockChangeTrips | None = None,
@@ -420,6 +459,7 @@ def vm_cycle(fetch, tt_cur, live_conn, audit_conn, boundary: BoundaryFilter,
     now_local = now_utc.astimezone(target_tz)
     followed = FollowedTrips(live_conn, now_utc)
 
+    ages = defaultdict(_PositionAges)
     for act in acts:
         snap = extract_snapshot(act)
         if snap is None:
@@ -429,12 +469,21 @@ def vm_cycle(fetch, tt_cur, live_conn, audit_conn, boundary: BoundaryFilter,
         # keeps the vehicle alive on the map (updated_at refreshes every
         # cycle) while it sits frozen at a stand. Skip; the row it already
         # has ages out via the site's updated_at cutoff.
-        if (now_utc - snap.recorded_utc).total_seconds() > cfg.max_recorded_age_s:
+        age = (now_utc - snap.recorded_utc).total_seconds()
+        stale = age > cfg.max_recorded_age_s
+        # Use registry keys only. Unknown feed values cannot grow the log.
+        stats = ages[snap.operator_ref if snap.operator_ref in BY_CODE else "other"]
+        stats.record(age, stale)
+        if stale:
             counters["stale"] += 1
             continue
         if not boundary.contains(snap.lat, snap.lon):
             continue
         counters["candidates"] += 1
+        stats.local += 1
+        recent = -30 <= age <= 90  # The bot's age window alone, before other checks.
+        if recent:
+            stats.recent_local += 1
 
         mvj = act.get("MonitoredVehicleJourney") or act.get("siri:MonitoredVehicleJourney")
         origin_local, _src = anchor_departure_local(mvj, target_tz, now_local)
@@ -459,6 +508,9 @@ def vm_cycle(fetch, tt_cur, live_conn, audit_conn, boundary: BoundaryFilter,
                 match = None
         if match:
             counters["matched"] += 1
+            stats.matched += 1
+            if recent:
+                stats.recent_matched += 1
             first_secs = gtfs_seconds(match.schedule[0][1])
             if first_secs is not None:
                 service_midnight_dt = service_midnight(origin_local, first_secs)
@@ -563,6 +615,11 @@ def vm_cycle(fetch, tt_cur, live_conn, audit_conn, boundary: BoundaryFilter,
     live_conn.commit()
     written = _write_audit(audit_conn, backlog, audit_ops, evidence,
                            poll_at.isoformat(), True, counters, target_tz)
+    # Journal only. Keep the counts out of the audit queue and public exports.
+    logger.info("vm ages: limit_s=%s response_age_s=%s operators=%s",
+                cfg.max_recorded_age_s, _response_age(doc, now_utc),
+                json.dumps({code: vars(stats) for code, stats in ages.items()},
+                           separators=(",", ":"), sort_keys=True))
     return {"ok": True, "audit_written": written, **counters}
 
 

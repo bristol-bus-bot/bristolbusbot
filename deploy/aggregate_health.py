@@ -11,7 +11,8 @@ import sqlite3
 import subprocess
 import tempfile
 import urllib.request
-from datetime import date, datetime, timezone
+from collections import deque
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -98,6 +99,7 @@ TIMETABLE_DELIVERY_ENV = Path("/etc/bristolbusbot/timetable-delivery.env")
 # They stay visible in health.json, Slack and the digest, but the health
 # unit only reports failure for real errors.
 WARNING_ISSUES = frozenset({
+    "feed:positions",
     "credential:timetable-token-renewal-due",
     "timetable:provisional-holiday-due",
     "timetable:operator-missing",
@@ -178,6 +180,103 @@ def service_checks() -> tuple[dict, list[str]]:
         if not active:
             issues.append(f"service:{unit}")
     return checks, issues
+
+
+def feed_gaps(rows, now: datetime) -> dict:
+    """Find sustained failures and sudden losses of fresh positions separately.
+
+    Poll counts cover the whole feed for stale records, but only the local
+    area for candidates. A rise in stale records is supporting evidence, not
+    proof that any particular operator stopped sending positions.
+    """
+    recent = deque(maxlen=6)
+    baseline = None
+    previous = None
+    low_since = failed_since = None
+    loss = None
+    failed_count = 0
+    failed_runs = []
+    losses = []
+    for timestamp, ok, local, stale in rows:
+        at = datetime.fromisoformat(timestamp)
+        if previous is not None and (at - previous).total_seconds() > 90:
+            # A missing log interval isn't evidence of a sustained problem.
+            recent.clear()
+            baseline = low_since = failed_since = loss = None
+        previous = at
+        if not ok:
+            if failed_since is None:
+                failed_since, failed_count = at, 0
+            failed_count += 1
+            if failed_count == 7:  # about three minutes of failed polls
+                failed_runs.append({"start": failed_since.isoformat()})
+            if failed_count >= 7:
+                failed_runs[-1].update(end=at.isoformat(), count=failed_count)
+            recent.clear()
+            # Preserve a confirmed loss across a download outage. A failed
+            # poll can neither confirm a new loss nor show a recovery.
+            if loss is None:
+                baseline = low_since = None
+            continue
+
+        failed_since = None
+        if baseline is None and len(recent) == recent.maxlen:
+            baseline = sorted(recent)[2]  # lower median tolerates a drop in two steps
+        if (baseline and baseline[0] >= 30 and local * 4 <= baseline[0]
+                and stale - baseline[1] >= (baseline[0] - local) * 0.7):
+            if low_since is None:
+                low_since = at
+            if loss is None and (at - low_since).total_seconds() >= 180:
+                loss = {"start": low_since.isoformat(), "before": baseline[0]}
+                losses.append(loss)
+            if loss is not None:
+                loss.update(end=at.isoformat(), local=local)
+        else:
+            if low_since is not None:
+                recent.clear()
+            baseline = low_since = loss = None
+            recent.append((local, stale))
+
+    current = previous is not None and 0 <= (now - previous).total_seconds() <= 90
+    return {"position_losses": losses, "download_failures": failed_runs,
+            "log_current": current,
+            "active_loss": current and loss is not None}
+
+
+def recent_feed_gaps() -> dict:
+    """Read one bounded day of indexed counts, never individual vehicle rows."""
+    now = utcnow()
+    try:
+        db = sqlite3.connect(AUDIT_DB.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)
+        try:
+            rows = db.execute(
+                "SELECT poll_at, ok, candidates, stale FROM poll_log "
+                "WHERE poll_at >= ? AND poll_at <= ? ORDER BY poll_at DESC LIMIT 3600",
+                ((now - timedelta(days=1)).isoformat(), now.isoformat())).fetchall()
+        finally:
+            db.close()
+        if rows:
+            return feed_gaps(reversed(rows), now)
+    except (OSError, sqlite3.Error, TypeError, ValueError):
+        pass
+    return {"unavailable": True}
+
+
+def feed_gap_notes(gaps: dict) -> list[str]:
+    notes = []
+    for key, label in (("position_losses", "Sudden drops in fresh local bus positions"),
+                       ("download_failures", "Runs of failed bus feed downloads")):
+        runs = gaps.get(key)
+        if not runs:
+            continue
+        last = runs[-1]
+        start = datetime.fromisoformat(last["start"]).astimezone(BRISTOL_TZ)
+        end = datetime.fromisoformat(last["end"]).astimezone(BRISTOL_TZ)
+        detail = (f"{last['before']} down to {last['local']}" if key == "position_losses"
+                  else f"{last['count']} failed polls")
+        notes.append(f"{label} in the last 24 hours: {len(runs)}. "
+                     f"Last recorded {start:%d %b %H:%M} to {end:%H:%M} ({detail}).")
+    return notes
 
 
 def sqlite_value(path: Path, query: str):
@@ -934,6 +1033,9 @@ def timetable_automation_check() -> tuple[dict, list[str]]:
     return result, sorted(set(issues))
 
 
+EDITORIAL_FETCH_FAILURES_TOLERATED = 1
+
+
 def editorial_refresh_check() -> tuple[dict, list[str]]:
     enabled = subprocess.run(
         ["systemctl", "is-enabled", "bbb-editorial-refresh.timer"],
@@ -952,12 +1054,23 @@ def editorial_refresh_check() -> tuple[dict, list[str]]:
                        if last_result == "skipped"
                        else job.get("last_success_at"))
             age_h = age_seconds(last_ok) / 3600 if last_ok else None
+            failures = int(job.get("consecutive_failures") or 0)
             result[name] = {
                 "result": last_result,
                 "last_ok_at": last_ok,
                 "age_hours": round(age_h, 2) if age_h is not None else None,
+                "consecutive_failures": failures,
+                "failure_reason": job.get("failure_reason")
+                or job.get("failure_code"),
             }
-            if last_result == "failure" or age_h is None or age_h > 2:
+            # The fetch runs every 30 minutes and only reads GitHub, so one
+            # failed run (a GitHub blip) heals itself at the next run and the
+            # live information is untouched. Alert from the second failure
+            # in a row, or when there has been no good run for two hours.
+            allowed = EDITORIAL_FETCH_FAILURES_TOLERATED \
+                if name == "editorial-fetch" else 0
+            if (last_result == "failure" and failures > allowed) \
+                    or age_h is None or age_h > 2:
                 issues.append(f"job:{name}")
         except (OSError, json.JSONDecodeError, ValueError) as exc:
             result[name] = {"result": "missing", "error": str(exc)}
@@ -1986,18 +2099,44 @@ def editorial_success_message(attempt: dict[str, object]) -> str:
     ))
 
 
+EDITORIAL_FETCH_REASONS = {
+    "github_rate_limited": (
+        "GitHub refused the download because too many unsigned requests "
+        "came from the Pi's internet address this hour"),
+    "github_unreachable": "GitHub could not be reached after three tries",
+    "github_http_error": "GitHub answered with an error",
+    "validation_failed": (
+        "the approved file on GitHub failed the Pi's safety checks"),
+    "lock_timeout": "another bot information job was still running",
+}
+
+
+def _editorial_job_line(label: str, job: object) -> str:
+    job = job if isinstance(job, dict) else {}
+    result = job.get("result")
+    good = _display_time(job.get("last_ok_at")) if job.get("last_ok_at") \
+        else "never"
+    if result == "failure":
+        failures = job.get("consecutive_failures") or 1
+        reason = EDITORIAL_FETCH_REASONS.get(
+            str(job.get("failure_reason")), "see the job's journal")
+        return (f"{label}: failed {failures} time(s) in a row ({reason}); "
+                f"last good run {good}")
+    if result in {"success", "skipped"}:
+        return f"{label}: working; last good run {good}"
+    return f"{label}: {result or 'no record'}; last good run {good}"
+
+
 def editorial_failure_message(refresh: dict[str, object]) -> str:
     attempt = refresh.get("last_attempt")
     attempt = attempt if isinstance(attempt, dict) else {}
-    fetch = refresh.get("editorial-fetch")
-    promote = refresh.get("editorial-promote")
     return "\n".join((
         ":rotating_light: *Bot information refresh failed*",
         f"When checked: {_display_time(utcnow().isoformat())}",
-        f"Fetch: {fetch}",
-        f"Promotion: {promote}",
-        f"Last outcome: {attempt.get('outcome', 'unknown')}",
-        f"Reason: {str(attempt.get('error') or 'See the recorded job and journal')[:300]}",
+        _editorial_job_line("Download from GitHub", refresh.get("editorial-fetch")),
+        _editorial_job_line("Install on the bot", refresh.get("editorial-promote")),
+        f"Last install outcome: {attempt.get('outcome', 'unknown')}",
+        f"Reason: {str(attempt.get('error') or 'See the lines above')[:300]}",
         "Safety: the previously approved information remains live; "
         "an unvalidated or unhealthy update was not accepted.",
     ))
@@ -2038,6 +2177,7 @@ def plain_issue_area(issue: str) -> str:
         "publish:audit-data": "the public performance report",
         "feed:stale": "fresh live bus information",
         "feed:siri-vm": "fresh live bus information",
+        "feed:positions": "fresh local bus positions",
         "disk:low": "Pi storage space",
         "disk:root": "Pi storage space",
         "disk:backup-unmounted": "the backup drive mount",
@@ -2416,6 +2556,10 @@ def main() -> int:
         feed_age = age_seconds(feed_at) if feed_at else None
     except (OSError, sqlite3.Error, ValueError):
         feed_at, feed_age = None, None
+    gaps = recent_feed_gaps()
+    notes.extend(feed_gap_notes(gaps))
+    if gaps.get("active_loss"):
+        issues.append("feed:positions")
     if feed_age is None or feed_age > 180:
         issues.append("feed:siri-vm")
 
@@ -2475,7 +2619,7 @@ def main() -> int:
         "blurb_generation": blurb_generation,
         "editorial_refresh": editorial_refresh,
         "editorial_reviews": editorial_reviews(),
-        "feed": {"last_success_at": feed_at,
+        "feed": {"last_success_at": feed_at, "gaps": gaps,
                  "age_seconds": round(feed_age, 1) if feed_age is not None else None},
         "audit": {"latest_rollup_service_date": audit_day,
                   "published_file_age_hours": round(publish_age_h, 2)
@@ -2630,6 +2774,12 @@ def main() -> int:
     if "timetable:allowance-still-needed" in remaining_opened:
         notify(allowance_still_needed_message(still_needed))
         remaining_opened.remove("timetable:allowance-still-needed")
+    if "feed:positions" in remaining_opened:
+        loss = gaps["position_losses"][-1]
+        notify(":warning: Fresh local bus positions dropped from "
+               f"{loss['before']} to {loss['local']} as more reports became too old. "
+               "The map, bot and audit may be missing buses. This does not show cancellations.")
+        remaining_opened.remove("feed:positions")
     if remaining_opened:
         notify(general_incident_message(remaining_opened, jobs))
 
@@ -2642,12 +2792,12 @@ def main() -> int:
             ":white_check_mark: *Timetable update recovered*\n"
             "The latest automatic check completed safely. The map, website "
             "and bot are using healthy timetable data again.")
-    # Successful scheduled-job recoveries belong in the daily summary. Keep
+    # The position warning and scheduled-job recoveries stay in the digest. Keep
     # immediate recovery messages for user-visible services and endpoints.
     daily_only_recoveries = {
         "job:digest", "job:locality-automation", "job:audit-publish",
         "job:audit-rollup", "job:audit-snapshot", "job:data-health",
-        "job:collector-anomaly",
+        "job:collector-anomaly", "feed:positions",
     }
     remaining_resolved = [
         issue for issue in resolved

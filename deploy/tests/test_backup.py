@@ -64,7 +64,11 @@ def test_production_example_config_is_valid(tmp_path):
         "bot-app-data",
         "pipeline-timetable",
         "social",
+        "reports",
     }
+    reports = next(item for item in config.sqlite_databases if item.name == "reports")
+    assert reports.path == Path("/var/lib/bristolbusbot/reports/reports.db")
+    assert reports.required is False
     enrichment = next(
         item for item in config.paths if item.name == "enrichment-state")
     assert enrichment.path == Path("/var/lib/bristolbusbot/enrichment")

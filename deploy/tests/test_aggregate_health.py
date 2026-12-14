@@ -644,6 +644,29 @@ def test_incident_notifies_once_and_recovery_notifies_once(tmp_path, monkeypatch
     assert len(messages) == 2
 
 
+    # A loss of usable positions is a warning, even while downloads succeed.
+    # Alert once and leave the evidence in the digest after service resumes.
+    samples = [(1, 48, 331)] * 6 + [(1, 4, 375)] * 8
+    def gaps():
+        end = datetime.fromisoformat(now)
+        rows = [((end - timedelta(seconds=30 * (len(samples) - i))).isoformat(), *row)
+                for i, row in enumerate(samples)]
+        return aggregate_health.feed_gaps(rows, end)
+
+    monkeypatch.setattr(aggregate_health, "recent_feed_gaps", gaps)
+    assert aggregate_health.main() == 0
+    assert aggregate_health.main() == 0
+    assert len(messages) == 3
+    assert "from 48 to 4" in messages[-1]
+    assert not aggregate_health.needs_tom(messages[-1])
+    samples.append((1, 47, 332))
+    assert aggregate_health.main() == 0
+    snapshot = json.loads((state / "health.json").read_text(encoding="utf-8"))
+    assert "feed:positions" not in snapshot["issues"]
+    assert any("48 down to 4" in line for line in snapshot["notes"])
+    assert len(messages) == 3
+
+
 def test_timetable_delivery_health_accepts_recent_skip_and_warns_on_token(tmp_path, monkeypatch):
     monitoring = tmp_path / "monitoring"
     jobs = monitoring / "jobs"
@@ -2238,3 +2261,63 @@ def test_running_state_fails_safe_and_checks_expose_start_timestamps(
     assert promo["last_attempt"]["started_at"] == started
 
 
+
+
+def _editorial_state(tmp_path, monkeypatch, fetch: dict) -> None:
+    state = tmp_path / "monitoring"
+    jobs = state / "jobs"
+    jobs.mkdir(parents=True)
+    now = datetime.now(timezone.utc)
+    recent = (now - timedelta(minutes=30)).isoformat()
+    (jobs / "editorial-fetch.json").write_text(json.dumps({
+        "last_success_at": recent, **fetch}), encoding="utf-8")
+    (jobs / "editorial-promote.json").write_text(json.dumps({
+        "last_result": "skipped", "last_skipped_at": recent}), encoding="utf-8")
+    attempt = tmp_path / "editorial-state.json"
+    attempt.write_text(json.dumps({
+        "outcome": "no_change", "finished_at": recent}), encoding="utf-8")
+    monkeypatch.setattr(aggregate_health, "STATE", state)
+    monkeypatch.setattr(aggregate_health, "EDITORIAL_STATE", attempt)
+    monkeypatch.setattr(
+        aggregate_health.subprocess, "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0))
+
+
+def test_one_failed_editorial_fetch_does_not_alert(tmp_path, monkeypatch):
+    _editorial_state(tmp_path, monkeypatch, {
+        "last_result": "failure", "consecutive_failures": 1,
+        "failure_code": "command_failed",
+        "failure_reason": "github_rate_limited"})
+
+    result, issues = aggregate_health.editorial_refresh_check()
+
+    assert issues == []
+    assert result["editorial-fetch"]["failure_reason"] == "github_rate_limited"
+
+
+def test_two_failed_editorial_fetches_in_a_row_alert_in_plain_english(
+        tmp_path, monkeypatch):
+    _editorial_state(tmp_path, monkeypatch, {
+        "last_result": "failure", "consecutive_failures": 2,
+        "failure_code": "command_failed",
+        "failure_reason": "github_rate_limited"})
+
+    result, issues = aggregate_health.editorial_refresh_check()
+    message = aggregate_health.editorial_failure_message(result)
+
+    assert issues == ["job:editorial-fetch"]
+    assert "failed 2 time(s) in a row" in message
+    assert "too many unsigned requests" in message
+    assert "{'result'" not in message
+
+
+def test_editorial_fetch_with_no_good_run_for_hours_still_alerts(
+        tmp_path, monkeypatch):
+    stale = (datetime.now(timezone.utc) - timedelta(hours=3)).isoformat()
+    _editorial_state(tmp_path, monkeypatch, {
+        "last_result": "failure", "consecutive_failures": 1,
+        "last_success_at": stale})
+
+    _, issues = aggregate_health.editorial_refresh_check()
+
+    assert issues == ["job:editorial-fetch"]

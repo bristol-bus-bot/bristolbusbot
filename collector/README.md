@@ -45,6 +45,31 @@ release manifest, atomically switches code, restarts only the collector and
 requires database checks plus a fresh successful SIRI poll. The staleness and
 status-digest jobs are systemd timers.
 
+## When buses disappear from the feed
+
+Each successful vehicle poll writes one private `vm ages:` journal entry.
+Compare several polls. Counts are reports, so repeated vehicle IDs can count
+more than once. No positions, vehicle IDs, journey IDs or raw XML are logged
+by this diagnostic. Unknown operator codes share the `other` group.
+
+- `response_age_s` measures the SIRI delivery timestamp against the collector's
+  UTC clock after parsing. It is `None` when missing or unreadable.
+- For each operator, `newest_s` is the age of its latest usable position in
+  the incoming feed. Negative ages indicate future timestamps. `stale` counts
+  reports older than the configured `limit_s` before the area filter, with
+  `youngest_stale_s` and `oldest_stale_s` giving their age range. Ages are
+  displayed in whole seconds. The filter uses the full timestamp.
+- `local` counts positions passing both age and area checks. `matched` counts
+  those matched to a trip. `recent_local` and `recent_matched` are their
+  subsets within the bot's age window (30 seconds ahead to 90 seconds old).
+  The bot still checks stop and journey evidence before posting.
+
+If the delivery stays current but one operator's positions get older, check
+that operator's data path. If all ages rise together, also investigate
+delivery delays and the collector clock. A stable local count with fewer
+matches points to a different problem. These counts cannot establish where
+an update stopped or prove a journey was cancelled.
+
 ## Busy audit.db and the watchdog
 
 Other jobs (the 07:00 rollup, snapshot and integration) hold `audit.db`'s
