@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import socket
 import sqlite3
 import stat
 import subprocess
@@ -41,6 +42,16 @@ ROUNDUP_RE = re.compile(r"^\s*roundup\s*$", re.IGNORECASE)
 
 class CurationError(RuntimeError):
     """A request that must fail closed without rendering or uploading."""
+
+
+class UploadNotSent(CurationError):
+    """The connection failed before any image bytes could be sent."""
+
+
+class _NoUploadRedirect(urllib.request.HTTPRedirectHandler):
+    # A second connection can fail after the first server received the file.
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def utc_now() -> str:
@@ -316,10 +327,14 @@ class SlackClient:
             upload_url, data=contents, method="POST",
             headers={"Content-Type": "application/octet-stream"})
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
+            opener = urllib.request.build_opener(_NoUploadRedirect)
+            with opener.open(request, timeout=30) as response:
                 if not 200 <= response.status < 300:
                     raise CurationError("Slack rejected the image bytes")
-        except (urllib.error.URLError, TimeoutError) as exc:
+        except OSError as exc:
+            reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+            if isinstance(reason, (ConnectionRefusedError, socket.gaierror)):
+                raise UploadNotSent("Could not connect to Slack to send the image") from exc
             raise CurationError("Slack image upload outcome is unknown") from exc
 
     def _api(self, method: str, payload: dict | None = None,
@@ -651,6 +666,11 @@ class CurationService:
                     file_id = self.slack.upload(
                         self.channel, ts, image, delivery["filename"],
                         prepared=prepared)
+                except UploadNotSent as exc:
+                    self.ledger.update_delivery(
+                        delivery["id"], status="rendered", slack_file_id=None,
+                        last_error=str(exc))
+                    raise CurationError(f"{exc}. You can request this card again.") from exc
                 except Exception as exc:
                     self.ledger.update_delivery(
                         delivery["id"],
