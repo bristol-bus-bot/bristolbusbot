@@ -637,7 +637,7 @@ def test_a_doubled_route_on_a_day_with_a_new_route_still_fails(tmp_path):
 
 
 def _allowance(**overrides):
-    entry = {"kind": "forward_coverage", "from_date": "2026-12-27", "reason": "BODS fault",
+    entry = {"kind": "forward_coverage", "operator": "FBRI", "from_date": "2026-12-27", "reason": "BODS fault",
              "reference": "test", "approved_by": "Tom", "expires": "2026-12-13"}
     entry.update(overrides)
     return entry
@@ -667,12 +667,29 @@ def test_forward_coverage_allowance_covers_only_dates_from_its_start(tmp_path):
     assert error.value.code == "candidate_future_coverage_cliff"
 
 
+@pytest.mark.parametrize("lost", [("OTHER",), ("FBRI", "OTHER")])
+def test_allowance_cannot_excuse_another_operators_loss(tmp_path, lost):
+    live = [{"operator": op, "route": op, "trips": 20} for op in ("FBRI", "OTHER")]
+    cliff = START + timedelta(days=60)
+    candidate = [dict(row, end=_yyyymmdd(cliff - timedelta(days=1)))
+                 if row["operator"] in lost else row for row in live]
+    make_service_database(tmp_path / "c.db", live)
+    make_service_database(tmp_path / "n.db", candidate)
+    cur = service_profile.build_service_profile(tmp_path / "c.db", start_date=START)
+    new = service_profile.build_service_profile(tmp_path / "n.db", start_date=START)
+    with pytest.raises(ServiceProfileError) as error:
+        service_profile.compare_service_profiles(cur, new, allowances=[_allowance(from_date=cliff)])
+    assert error.value.code == "candidate_future_coverage_cliff"
+
+
 def test_allowance_file_entries_expire(tmp_path):
     import json as _json
     path = tmp_path / "a.json"
     path.write_text(_json.dumps([_allowance()]), encoding="utf-8")
     assert len(service_profile.forward_coverage_allowances(date(2026, 12, 13), path)) == 1
     assert service_profile.forward_coverage_allowances(date(2026, 12, 14), path) == []
+    path.write_text(_json.dumps([_allowance(operator="")]), encoding="utf-8")
+    assert service_profile.forward_coverage_allowances(date(2026, 12, 1), path) == []
     path.write_text(_json.dumps([_allowance(approved_by="")]), encoding="utf-8")
     assert service_profile.forward_coverage_allowances(date(2026, 12, 1), path) == []
 

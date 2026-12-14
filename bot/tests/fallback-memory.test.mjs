@@ -12,15 +12,25 @@ test('reserve lines do not repeat until the seven-day pool is exhausted; reuse i
  assert.equal(reservePost(now+history.length*1200000,history),history[0].text);
  assert.equal(reservePost(now+8*86400000,history),EDITORIAL_RESERVE[0]);
 });
+const hardware = /\b(?:raspberry|pis?|hardware)\b/i;
+
+test('reserve posts and holiday greetings never mention bot hardware', () => {
+ const greetings = ['Christmas Day', 'Boxing Day'].map(day => holidayMessage(day));
+ for (const text of [...EDITORIAL_RESERVE, ...NIGHT_RESERVE, ...greetings]) {
+  assert.doesNotMatch(text, hardware);
+ }
+});
+
 test('all eight observation shapes preserve route, direction, spoken stop and timing',()=>{
  const event={line:'42',direction:'outbound',timestamp:new Date().toISOString(),eventType:'delay',delayMinutes:8,lastStopName:'The Haymarket - B10'};
  const posts=[];
  for(let i=0;i<8;i++){
   const text=observationPost(event,posts.slice().reverse());assert.ok(!posts.includes(text));
-  assert.deepEqual(validateCommentaryCandidate(text,event,null,false),[]);assert.doesNotMatch(text,/B10/);posts.push(text);
+  assert.deepEqual(validateCommentaryCandidate(text,event,null,false),[]);assert.doesNotMatch(text,/B10/);assert.doesNotMatch(text,hardware);posts.push(text);
  }
 });
 
+import {holidayMessage} from '../dist/services/holiday-schedule.js';
 import {NIGHT_RESERVE} from '../dist/services/posting-fallback.js';
 import {isSmallHours} from '../dist/services/story-subject.js';
 import {selectStory} from '../dist/services/story-selection.js';

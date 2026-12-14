@@ -61,7 +61,6 @@ export const NIGHT_RESERVE = [
     'Every early bus is a quiet argument that public transport is for everyone, not just office hours.',
     'Somebody is up before dawn so the first buses can run. That deserves a mention more often than it gets one.',
     'The night bus is where a city admits it never entirely goes to sleep.',
-    'I keep watch overnight so the morning has a fair record. Raspberry Pis do not need sleep, just a steady supply of electricity.',
     'Getting home safely at three in the morning is a transport policy, whether or not anyone writes it down.',
     'The small hours are when a bus service shows who it was designed for.',
 ];
