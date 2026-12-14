@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-09T23:20:23Z",
+  "updated_at": "2026-12-14T23:54:46Z",
   "facts": [
     {
       "id": "bristol-single-fare-2026",
@@ -621,6 +621,13 @@
         "url": "https://www.stagecoachbus.com/promos-and-offers/west/Fare-changes",
         "published_on": "2026-09-01",
         "verified_on": "2026-10-04"
+      },
+      "verification": {
+        "checked_on": "2026-12-14",
+        "result": "unfetchable",
+        "method": "requirements",
+        "url": "https://www.stagecoachbus.com/promos-and-offers/west/Fare-changes",
+        "reason": "HTTP 403"
       }
     },
     {
@@ -658,6 +665,13 @@
         "url": "https://www.transportxtra.com/publications/transit/news/80408/west-of-england-mayor--bringing-buses-under-public-control-not-a-priority-/",
         "published_on": "2026-03-05",
         "verified_on": "2026-10-21"
+      },
+      "verification": {
+        "checked_on": "2026-12-14",
+        "result": "unfetchable",
+        "method": "requirements",
+        "url": "https://www.transportxtra.com/publications/transit/news/80408/west-of-england-mayor--bringing-buses-under-public-control-not-a-priority-/",
+        "reason": "HTTP 403"
       }
     },
     {
@@ -670,7 +684,7 @@
           "North Somerset"
         ]
       },
-      "review_due": "2027-01-31",
+      "review_due": "2027-03-14",
       "claim": "In December 2025 the government's three-year bus funding to 2028/29 came in separate pots: £42.4 million for the West of England Combined Authority's three councils, and a separate allocation for North Somerset.",
       "prompt_hint": "The split shows the region's divided bus funding; keep the £42.4 million figure.",
       "requirements": [
@@ -689,7 +703,16 @@
         "title": "Mayor welcomes £42 million for buses",
         "url": "https://www.westofengland-ca.gov.uk/news/mayor-welcomes-42-million-for-buses/",
         "published_on": "2025-12-05",
-        "verified_on": "2026-10-21"
+        "verified_on": "2026-12-14"
+      },
+      "verification": {
+        "checked_on": "2026-12-14",
+        "result": "verified",
+        "method": "requirements",
+        "url": "https://www.westofengland-ca.gov.uk/news/mayor-welcomes-42-million-for-buses/",
+        "matched": {
+          "£42.4 million": "£42.4 million"
+        }
       }
     },
     {
@@ -701,7 +724,7 @@
           "South Gloucestershire"
         ]
       },
-      "review_due": "2027-01-31",
+      "review_due": "2027-03-14",
       "claim": "A September 2024 West of England Combined Authority paper said 'a radical rethink is needed on how bus services are funded and operated', and proposed a £500,000 study of options including franchising and municipal ownership.",
       "prompt_hint": "Quote the paper, not a decision; the study was to report in 2025/26.",
       "requirements": [
@@ -725,7 +748,17 @@
         "title": "Radical rethink needed on how bus services funded and operated",
         "url": "https://www.bristol247.com/news-and-features/news/radical-rethink-needed-bus-services-funded-operated/",
         "published_on": "2024-09-16",
-        "verified_on": "2026-10-21"
+        "verified_on": "2026-12-14"
+      },
+      "verification": {
+        "checked_on": "2026-12-14",
+        "result": "verified",
+        "method": "requirements",
+        "url": "https://www.bristol247.com/news-and-features/news/radical-rethink-needed-bus-services-funded-operated/",
+        "matched": {
+          "radical rethink quote": "radical rethink is needed on how bus services are funded and operated",
+          "£500,000 study": "£500,000"
+        }
       }
     },
     {
@@ -737,7 +770,7 @@
           "South Gloucestershire"
         ]
       },
-      "review_due": "2027-01-31",
+      "review_due": "2027-03-14",
       "claim": "In January 2023 the West of England Combined Authority signed off ending funding for about 42 subsidised bus services from April 2023, after a row with the councils over the transport levy.",
       "prompt_hint": "The authority's own figures were unclear at the time; say about 42.",
       "requirements": [
@@ -757,7 +790,16 @@
         "title": "West of England bus passengers face more cuts as dozens of services to be axed in April",
         "url": "https://thebristolcable.org/2023/01/west-of-england-bus-passengers-face-more-cuts-as-dozens-of-services-to-be-axed-in-april",
         "published_on": "2023-01-18",
-        "verified_on": "2026-10-21"
+        "verified_on": "2026-12-14"
+      },
+      "verification": {
+        "checked_on": "2026-12-14",
+        "result": "verified",
+        "method": "requirements",
+        "url": "https://thebristolcable.org/2023/01/west-of-england-bus-passengers-face-more-cuts-as-dozens-of-services-to-be-axed-in-april/",
+        "matched": {
+          "about 42": "about 42"
+        }
       }
     },
     {
@@ -789,6 +831,13 @@
         "url": "https://travelwest.info/?p=28944",
         "published_on": "2025-08-15",
         "verified_on": "2026-10-21"
+      },
+      "verification": {
+        "checked_on": "2026-12-14",
+        "result": "unfetchable",
+        "method": "requirements",
+        "url": "https://travelwest.info/?p=28944",
+        "reason": "HTTP 404"
       }
     },
     {
@@ -800,7 +849,7 @@
           "South Gloucestershire"
         ]
       },
-      "review_due": "2027-01-31",
+      "review_due": "2027-03-14",
       "claim": "Children aged 5 to 15 travelled free on Bristol and Bath area buses from 20 December 2025 to 4 January 2026, paid for from the West of England's £13.5 million Bus Grant.",
       "prompt_hint": "A past holiday scheme; describe it in the past tense.",
       "requirements": [
@@ -831,7 +880,18 @@
         "title": "Under-16s get free bus travel during Christmas holidays",
         "url": "https://www.bristol247.com/news-and-features/news/under-16s-get-free-bus-travel-during-christmas-holidays/",
         "published_on": "2025-12-02",
-        "verified_on": "2026-10-21"
+        "verified_on": "2026-12-14"
+      },
+      "verification": {
+        "checked_on": "2026-12-14",
+        "result": "verified",
+        "method": "requirements",
+        "url": "https://www.bristol247.com/news-and-features/news/under-16s-get-free-bus-travel-during-christmas-holidays/",
+        "matched": {
+          "holiday dates": "December 20 to January 4",
+          "£13.5m Bus Grant": "£13.5m",
+          "ages 5 to 15": "aged from five to 15"
+        }
       }
     },
     {
@@ -843,7 +903,7 @@
           "South Gloucestershire"
         ]
       },
-      "review_due": "2027-01-31",
+      "review_due": "2027-03-14",
       "claim": "Over 310,000 free bus trips were made by children and young people in the West of England during the 2026 Easter holidays, with 54% more travelling than a year earlier.",
       "prompt_hint": "Figures reported by the combined authority.",
       "requirements": [
@@ -861,7 +921,16 @@
         "title": "Free school summer holidays bus travel scheme boosts young people, research finds",
         "url": "https://www.bristol.ac.uk/news/2026/may/free-school-summer-holidays-bus-travel-scheme-boosts-young-people.html",
         "published_on": "2026-05-15",
-        "verified_on": "2026-10-21"
+        "verified_on": "2026-12-14"
+      },
+      "verification": {
+        "checked_on": "2026-12-14",
+        "result": "verified",
+        "method": "requirements",
+        "url": "https://www.bristol.ac.uk/news/2026/may/free-school-summer-holidays-bus-travel-scheme-boosts-young-people.html",
+        "matched": {
+          "310,000": "310,000"
+        }
       }
     },
     {
@@ -874,7 +943,7 @@
           "North Somerset"
         ]
       },
-      "review_due": "2027-01-31",
+      "review_due": "2027-03-14",
       "claim": "Since the Bus Services Act 2025 became law on 27 October 2025, any local transport authority in England can franchise its buses.",
       "prompt_hint": "A power, not a requirement; the West of England has not used it.",
       "requirements": [
@@ -892,7 +961,16 @@
         "title": "Bus Services Act 2025",
         "url": "https://www.legislation.gov.uk/ukpga/2025/24",
         "published_on": "2025-10-27",
-        "verified_on": "2026-10-21"
+        "verified_on": "2026-12-14"
+      },
+      "verification": {
+        "checked_on": "2026-12-14",
+        "result": "verified",
+        "method": "requirements",
+        "url": "https://www.legislation.gov.uk/ukpga/2025/24",
+        "matched": {
+          "Bus Services Act": "Bus Services Act"
+        }
       }
     },
     {
@@ -905,7 +983,7 @@
           "North Somerset"
         ]
       },
-      "review_due": "2027-01-31",
+      "review_due": "2027-03-14",
       "claim": "The Bus Services Act 2025 lifted the ban on councils in England setting up new bus companies.",
       "prompt_hint": "Law since 27 October 2025.",
       "requirements": [
@@ -923,7 +1001,16 @@
         "title": "Bus Services Act 2025",
         "url": "https://www.legislation.gov.uk/ukpga/2025/24",
         "published_on": "2025-10-27",
-        "verified_on": "2026-10-21"
+        "verified_on": "2026-12-14"
+      },
+      "verification": {
+        "checked_on": "2026-12-14",
+        "result": "verified",
+        "method": "requirements",
+        "url": "https://www.legislation.gov.uk/ukpga/2025/24",
+        "matched": {
+          "council bus companies": "local government bus company"
+        }
       }
     },
     {
@@ -935,7 +1022,7 @@
           "South Gloucestershire"
         ]
       },
-      "review_due": "2027-01-31",
+      "review_due": "2027-03-14",
       "claim": "Liverpool City Region began bringing its buses under public control as Metro in September 2026, starting in St Helens, with the rest of the region to follow.",
       "prompt_hint": "Comparison with another region; only St Helens had started by late 2026, so check before saying other areas have switched.",
       "requirements": [
@@ -959,7 +1046,17 @@
         "title": "Metro (Liverpool City Region)",
         "url": "https://en.wikipedia.org/wiki/Metro_(Liverpool_City_Region)",
         "published_on": "2026-04-02",
-        "verified_on": "2026-10-21"
+        "verified_on": "2026-12-14"
+      },
+      "verification": {
+        "checked_on": "2026-12-14",
+        "result": "verified",
+        "method": "requirements",
+        "url": "https://en.wikipedia.org/wiki/Metro_(Liverpool_City_Region)",
+        "matched": {
+          "started September 2026": "commenced operations in September 2026",
+          "starting in St Helens": "starting in St Helens"
+        }
       }
     },
     {
@@ -972,7 +1069,7 @@
           "North Somerset"
         ]
       },
-      "review_due": "2027-01-31",
+      "review_due": "2027-03-14",
       "claim": "Bus journeys in England outside London reached 93% of pre-pandemic levels in the year to March 2025.",
       "prompt_hint": "National figure, not this region's.",
       "requirements": [
@@ -991,7 +1088,16 @@
         "title": "Annual bus statistics: year ending March 2025",
         "url": "https://www.gov.uk/government/statistics/annual-bus-statistics-year-ending-march-2025/annual-bus-statistics-year-ending-march-2025",
         "published_on": "2026-03-01",
-        "verified_on": "2026-10-21"
+        "verified_on": "2026-12-14"
+      },
+      "verification": {
+        "checked_on": "2026-12-14",
+        "result": "verified",
+        "method": "requirements",
+        "url": "https://www.gov.uk/government/statistics/annual-bus-statistics-year-ending-march-2025/annual-bus-statistics-year-ending-march-2025",
+        "matched": {
+          "93%": "93%"
+        }
       }
     },
     {
@@ -1004,7 +1110,7 @@
           "North Somerset"
         ]
       },
-      "review_due": "2027-01-31",
+      "review_due": "2027-03-14",
       "claim": "Government statistics say 80% of non-frequent bus services in England ran on time in the year to March 2025, where on time means from 1 minute early to under 6 minutes late.",
       "prompt_hint": "National figure using the official definition; one bus is not a comparison.",
       "requirements": [
@@ -1023,7 +1129,16 @@
         "title": "Annual bus statistics: year ending March 2025",
         "url": "https://www.gov.uk/government/statistics/annual-bus-statistics-year-ending-march-2025/annual-bus-statistics-year-ending-march-2025",
         "published_on": "2026-03-01",
-        "verified_on": "2026-10-21"
+        "verified_on": "2026-12-14"
+      },
+      "verification": {
+        "checked_on": "2026-12-14",
+        "result": "verified",
+        "method": "requirements",
+        "url": "https://www.gov.uk/government/statistics/annual-bus-statistics-year-ending-march-2025/annual-bus-statistics-year-ending-march-2025",
+        "matched": {
+          "80%": "80%"
+        }
       }
     },
     {
@@ -1038,7 +1153,7 @@
           "South Gloucestershire"
         ]
       },
-      "review_due": "2027-01-31",
+      "review_due": "2027-03-14",
       "claim": "In March 2025 the West of England Combined Authority put £6.6 million towards 74 new electric WESTbus buses, alongside £37 million from First Bus.",
       "prompt_hint": "Public money towards an operator's fleet; keep both figures and the March 2025 date.",
       "requirements": [
@@ -1057,7 +1172,16 @@
         "title": "New electric buses for Bristol",
         "url": "https://hellorayo.co.uk/greatest-hits/bristol/news/electric-buses-bristol",
         "published_on": "2025-03-24",
-        "verified_on": "2026-10-21"
+        "verified_on": "2026-12-14"
+      },
+      "verification": {
+        "checked_on": "2026-12-14",
+        "result": "verified",
+        "method": "requirements",
+        "url": "https://www.hellorayo.co.uk/greatest-hits/bristol/news/electric-buses-bristol",
+        "matched": {
+          "£6.6 million": "£6.6 million"
+        }
       }
     },
     {
@@ -1070,7 +1194,7 @@
           "North Somerset"
         ]
       },
-      "review_due": "2027-01-31",
+      "review_due": "2027-03-14",
       "claim": "Outside London, buses have been deregulated since 26 October 1986: operators set fares, routes and frequencies, and councils can only pay for loss-making routes they judge socially necessary.",
       "prompt_hint": "The national model behind local services; criticise the model, not individuals.",
       "requirements": [
@@ -1095,7 +1219,17 @@
         "title": "Bus deregulation in Great Britain",
         "url": "https://en.wikipedia.org/wiki/Bus_deregulation_in_Great_Britain",
         "published_on": "1986-10-26",
-        "verified_on": "2026-10-22"
+        "verified_on": "2026-12-14"
+      },
+      "verification": {
+        "checked_on": "2026-12-14",
+        "result": "verified",
+        "method": "requirements",
+        "url": "https://en.wikipedia.org/wiki/Bus_deregulation_in_Great_Britain",
+        "matched": {
+          "1986": "1986",
+          "deregulated": "deregulation"
+        }
       }
     },
     {
@@ -1108,7 +1242,7 @@
           "North Somerset"
         ]
       },
-      "review_due": "2027-01-31",
+      "review_due": "2027-03-14",
       "claim": "The West of England Combined Authority covers only Bristol, South Gloucestershire and Bath & North East Somerset; North Somerset rejected the 2016 devolution deal and is still not a member.",
       "prompt_hint": "In April 2026 North Somerset residents backed joining in a consultation; membership needs ministers' approval. Check before saying it has joined.",
       "requirements": [
@@ -1138,7 +1272,18 @@
         "title": "West of England Combined Authority",
         "url": "https://en.wikipedia.org/wiki/West_of_England_Combined_Authority",
         "published_on": "2026-04-30",
-        "verified_on": "2026-10-22"
+        "verified_on": "2026-12-14"
+      },
+      "verification": {
+        "checked_on": "2026-12-14",
+        "result": "verified",
+        "method": "requirements",
+        "url": "https://en.wikipedia.org/wiki/West_of_England_Combined_Authority",
+        "matched": {
+          "three member councils": "Bristol, South Gloucestershire, and Bath and North East Somerset",
+          "North Somerset rejected": "North Somerset council rejected the proposal",
+          "not yet approved": "If approved by ministers"
+        }
       }
     },
     {
@@ -1150,7 +1295,7 @@
           "South Gloucestershire"
         ]
       },
-      "review_due": "2027-01-31",
+      "review_due": "2027-03-14",
       "claim": "A 2024 West of England Combined Authority paper noted the region has no passenger transport executive to run a franchised network, and no mass transit system whose income could help pay for buses.",
       "prompt_hint": "Obstacles named in the authority's own paper, September 2024.",
       "requirements": [
@@ -1174,7 +1319,17 @@
         "title": "Radical rethink needed on how bus services funded and operated",
         "url": "https://www.bristol247.com/news-and-features/news/radical-rethink-needed-bus-services-funded-operated/",
         "published_on": "2024-09-16",
-        "verified_on": "2026-10-22"
+        "verified_on": "2026-12-14"
+      },
+      "verification": {
+        "checked_on": "2026-12-14",
+        "result": "verified",
+        "method": "requirements",
+        "url": "https://www.bristol247.com/news-and-features/news/radical-rethink-needed-bus-services-funded-operated/",
+        "matched": {
+          "no transport executive": "passenger transport executive",
+          "no mass transit": "mass transit system"
+        }
       }
     }
   ],
