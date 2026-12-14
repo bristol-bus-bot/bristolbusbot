@@ -743,7 +743,7 @@ def forward_coverage_allowances(today: date | None = None,
     for entry in entries if isinstance(entries, list) else []:
         try:
             if (entry.get("kind") == "forward_coverage"
-                    and all(entry.get(key) for key in ("reason", "reference", "approved_by"))
+                    and all(entry.get(key) for key in ("reason", "reference", "approved_by", "operator"))
                     and today <= date.fromisoformat(entry["expires"])):
                 active.append(dict(entry, from_date=date.fromisoformat(entry["from_date"])))
         except (AttributeError, KeyError, TypeError, ValueError):
@@ -955,12 +955,22 @@ def compare_service_profiles(current: ServiceProfile, candidate: ServiceProfile,
     forward: list[dict[str, object]] = []
     pending = {(item['date'], item['metric']): item for item in provisional_requirements}
     provisional = {}
-    def record_forward(gate):
+
+    def record_forward(gate, live_day=None, new_day=None):
         if gate['passed']:
             return
         day = date.fromisoformat(str(gate['date']))
-        allowed = next((entry for entry in allowances
-                        if gate.get('kind') == 'forward_coverage' and day >= entry['from_date']), None)
+        # The gate is network-wide. Only waive a loss attributable to the
+        # named operator alone. A carried floor has no per-operator baseline.
+        allowed = None
+        metric = gate["metric"]
+        if (gate.get("kind") == "forward_coverage" and live_day and new_day
+                and gate["current"] == live_day[metric]):
+            losses = _biggest_losses(live_day, new_day, metric, limit=2)
+            if len(losses) == 1:
+                allowed = next((entry for entry in allowances
+                                if entry.get("operator") == losses[0]["operator"]
+                                and day >= entry["from_date"]), None)
         if ((day - candidate.start_date).days > policy.provisional_holiday_lead_days
                 and special_service_date(day)):
             warning = dict(gate, code='provisional_holiday_coverage',
@@ -971,7 +981,7 @@ def compare_service_profiles(current: ServiceProfile, candidate: ServiceProfile,
         elif allowed is not None:
             # A reviewed, dated allowance (timetable_allowances.json); only
             # dates on or after its from_date, and only until it expires.
-            warnings.append(dict(gate, code='forward_coverage_allowed',
+            warnings.append(dict(gate, code='forward_coverage_allowed', operator=allowed['operator'],
                                  reference=allowed['reference'], expires=allowed['expires']))
         elif len(failures) < MAX_RECORDED_FAILURES:
             failures.append(gate)
@@ -991,7 +1001,7 @@ def compare_service_profiles(current: ServiceProfile, candidate: ServiceProfile,
                 gate.update(minimum=previous['minimum'], current=previous['current'],
                             ratio=round(int(new_day[metric])/int(previous['current']), 6),
                             passed=int(new_day[metric]) >= int(previous['minimum']))
-            record_forward(gate)
+            record_forward(gate, live_day, new_day)
             forward.append(gate)
 
     # Carry the original floor across updates: a sparse accepted holiday must
