@@ -16,6 +16,8 @@ import sqlite3
 import urllib.request
 from datetime import date, datetime, timezone, timedelta
 from pathlib import Path
+from contextlib import closing
+from zoneinfo import ZoneInfo
 
 HOME = Path.home()
 LIVE_DB = Path(os.getenv(
@@ -911,6 +913,27 @@ def posting_interval_lines(minutes: int | None, previous_state: dict) -> list[st
     return [f"Bot: posting about every {minutes} minutes."]
 
 
+REPORTS_DB = Path("/var/lib/bristolbusbot/reports/reports.db")
+
+
+def reports_line(today: date) -> str:
+    label = "Spot-checks logged yesterday: "
+    london = ZoneInfo("Europe/London")
+    bounds = [datetime.combine(day, datetime.min.time(), london)
+              .astimezone(timezone.utc).isoformat()
+              for day in (today - timedelta(days=1), today)]
+    try:
+        if not REPORTS_DB.exists():
+            return label + "0"
+        with closing(sqlite3.connect(REPORTS_DB.as_uri() + "?mode=ro", uri=True, timeout=1)) as conn:
+            count = conn.execute(
+                "SELECT count(*) FROM reports WHERE deleted_at IS NULL "
+                "AND received_at >= ? AND received_at < ?", bounds).fetchone()[0]
+        return label + str(count)
+    except (OSError, sqlite3.Error):
+        return label + "unavailable"
+
+
 def daily_message(snapshot: dict, previous_state: dict | None = None,
                   today: date | None = None,
                   history: Path | None = None,
@@ -944,6 +967,7 @@ def daily_message(snapshot: dict, previous_state: dict | None = None,
         *posting_interval_lines(posting_minutes, previous_state),
         *([f"Facts due a check: {overdue_count} (oldest due {oldest_due})"]
           if overdue_count > 0 and oldest_due else []),
+        reports_line(today),
     ]
     lines = [":bus: *Bristol Bus Bot - daily update*", "", overall_line(snapshot, found)]
     if found:

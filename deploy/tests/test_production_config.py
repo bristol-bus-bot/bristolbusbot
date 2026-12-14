@@ -63,3 +63,14 @@ def test_can_validate_a_root_owned_candidate_file(tmp_path, monkeypatch):
     candidate = tmp_path / "candidate.env"
     (tmp_path / "bot.env").replace(candidate)
     assert config.validate("bot", tmp_path, candidate) is None
+
+
+def test_report_settings_are_optional_as_a_pair(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "validate_private_file", lambda path: None)
+    settings = {"BBB_REPORT_SLUG": "test-only-page", "BBB_REPORT_TOKEN": "a" * 64}
+    write_env(tmp_path, "site", settings)
+    config.validate("site", tmp_path)
+    for key in settings:
+        write_env(tmp_path, "site", {**settings, key: "invalid"})
+        with pytest.raises(RuntimeError, match=key):
+            config.validate("site", tmp_path)

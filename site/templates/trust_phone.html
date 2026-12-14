@@ -1,0 +1,14 @@
+{% extends "reports.html" %}
+{% block link %}{% endblock %}
+{% block content %}
+<h1>Trust this phone?</h1>
+<p>This browser will be able to log spot-checks and read your private reports.</p>
+<article>
+  <p>Open this page in the browser you want to keep using. You can only use this link once.</p>
+  <form method="post">
+    <button class="primary" type="submit" name="trust" value="{{ proof }}">Trust this phone</button>
+  </form>
+</article>
+<small>Once you see the stop list, add that page to your home screen.</small>
+{% endblock %}
+{% block script %}{% endblock %}

@@ -696,3 +696,19 @@ def test_state_keeps_the_last_known_posting_interval(monkeypatch, tmp_path):
     status_digest._write_state(snapshot, saved, None)
     kept = json.loads((tmp_path / "state.json").read_text())
     assert kept["posting_interval_minutes"] == 30
+
+
+def test_spot_check_count_uses_local_midnight_and_skips_deleted(tmp_path, monkeypatch):
+    path = tmp_path / "reports.db"
+    monkeypatch.setattr(status_digest, "REPORTS_DB", path)
+    today = date(2026, 7, 2)
+    assert status_digest.reports_line(today).endswith(": 0")
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE reports(received_at TEXT, deleted_at TEXT)")
+    conn.executemany("INSERT INTO reports VALUES (?,?)", [
+        ("2026-06-30T23:01:00+00:00", None),
+        ("2026-07-01T23:01:00+00:00", None),
+        ("2026-07-01T10:00:00+00:00", "deleted")])
+    conn.commit()
+    conn.close()
+    assert status_digest.reports_line(today) == "Spot-checks logged yesterday: 1"

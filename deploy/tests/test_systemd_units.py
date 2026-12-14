@@ -39,7 +39,12 @@ def test_site_unit_is_read_only_and_sandboxed():
         "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6",
     ):
         assert setting in source
-    assert "ReadWritePaths=" not in source
+    writable = [line.strip() for line in source.splitlines()
+                if line.strip().startswith("ReadWritePaths")]
+    assert writable == ["ReadWritePaths=/var/lib/bristolbusbot/reports"]
+    config = SYSTEMD.parent / "tmpfiles/bristolbusbot.conf"
+    assert ("d /var/lib/bristolbusbot/reports 0750 @BBB_DEPLOY_USER@ @BBB_DEPLOY_USER@ -"
+            in config.read_text().splitlines())
     assert "--no-control-socket" in source
     assert "-m app.watchdog_runner" in source
     assert "--url http://127.0.0.1:5002/livez" in source

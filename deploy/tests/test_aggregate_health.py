@@ -644,6 +644,29 @@ def test_incident_notifies_once_and_recovery_notifies_once(tmp_path, monkeypatch
     assert len(messages) == 2
 
 
+    # A loss of usable positions is a warning, even while downloads succeed.
+    # Alert once and leave the evidence in the digest after service resumes.
+    samples = [(1, 48, 331)] * 6 + [(1, 4, 375)] * 8
+    def gaps():
+        end = datetime.fromisoformat(now)
+        rows = [((end - timedelta(seconds=30 * (len(samples) - i))).isoformat(), *row)
+                for i, row in enumerate(samples)]
+        return aggregate_health.feed_gaps(rows, end)
+
+    monkeypatch.setattr(aggregate_health, "recent_feed_gaps", gaps)
+    assert aggregate_health.main() == 0
+    assert aggregate_health.main() == 0
+    assert len(messages) == 3
+    assert "from 48 to 4" in messages[-1]
+    assert not aggregate_health.needs_tom(messages[-1])
+    samples.append((1, 47, 332))
+    assert aggregate_health.main() == 0
+    snapshot = json.loads((state / "health.json").read_text(encoding="utf-8"))
+    assert "feed:positions" not in snapshot["issues"]
+    assert any("48 down to 4" in line for line in snapshot["notes"])
+    assert len(messages) == 3
+
+
 def test_timetable_delivery_health_accepts_recent_skip_and_warns_on_token(tmp_path, monkeypatch):
     monitoring = tmp_path / "monitoring"
     jobs = monitoring / "jobs"
