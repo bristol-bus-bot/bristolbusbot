@@ -1,7 +1,8 @@
 """End-to-end cycle tests: canned XML in, database rows out. No network."""
 import json
 import pytest
-from datetime import datetime, timezone
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 from collector import audit_db, live_db
@@ -157,6 +158,117 @@ def test_sx_source_identity_periods_updates_and_failed_poll():
     combined = feed.replace('</Situations>', other.split('<Situations>')[1].split('</Situations>')[0] + '</Situations>')
     sx_cycle(lambda: combined, conn, boundary, {'FBRI'})
     assert conn.execute('SELECT count(*) FROM situations WHERE closed_at IS NULL').fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("stamp, stale", [
+    ("2026-12-13T23:59:45Z", False),
+    ("2026-12-14T00:59:45+01:00", False),
+    ("2026-12-13T18:59:45-05:00", False),
+    ("2026-12-13T23:55:15Z", False),  # exactly five minutes
+    ("2026-12-13T23:55:14.999Z", True),
+])
+def test_position_age_across_midnight_uses_the_recorded_instant(stamp, stale):
+    tt, live, audit, area, cfg = setup()
+    feed = VM_FEED.replace(NOW.isoformat(), stamp)
+    # The fixture's scheduled departure is months earlier. A failed
+    # timetable lookup must never turn a fresh position into a stale one.
+    result = vm_cycle(lambda: feed, tt, live, audit, area,
+                      replace(cfg, max_recorded_age_s=300), LDN,
+                      now_utc=datetime(2026, 12, 14, 0, 0, 15, tzinfo=timezone.utc))
+    assert result["stale"] == int(stale)
+    assert result["candidates"] == int(not stale)
+    assert result["matched"] == 0
+
+
+def test_first_24_hour_ref_does_not_change_the_position_timestamp(caplog):
+    caplog.set_level('INFO', logger='collector')
+    tt, live, audit, area, cfg = setup()
+    tt.execute("UPDATE calendar SET sunday=1, end_date='20261213'")
+    tt.execute("UPDATE stop_times SET departure_time=CASE stop_sequence "
+               "WHEN 0 THEN '24:00:00' ELSE '24:10:00' END WHERE trip_id='T_NIGHT'")
+    feed = (VM_FEED.replace(NOW.isoformat(), "2026-12-14T00:10:07Z")
+            .replace("2026-06-10T11:15:00+01:00", "2026-12-13T00:00:00Z")
+            .replace(">1115<", ">2400<").replace(">75<", ">N75<"))
+    result = vm_cycle(lambda: feed, tt, live, audit, area, cfg, LDN,
+                      now_utc=datetime(2026, 12, 14, 0, 10, 17, tzinfo=timezone.utc))
+    assert (result["stale"], result["matched"]) == (0, 1)
+    line, = [line for line in caplog.messages if line.startswith("vm ages:")]
+    stats = json.loads(line.split("operators=")[1])["FBRI"]
+    assert stats["matched"] == stats["recent_matched"] == 1
+    assert stats["newest_s"] == 10
+    row = live.execute("SELECT recorded_at,trip_id FROM vehicles").fetchone()
+    assert tuple(row) == ("2026-12-14T00:10:07+00:00", "T_NIGHT")
+
+
+def test_frozen_positions_can_age_out_of_a_fresh_delivery(caplog):
+    tt, live, audit, area, cfg = setup()
+    cfg = replace(cfg, max_recorded_age_s=300)
+    header, body = VM_FEED.split("<VehicleActivity>")
+    activity, footer = body.split("</VehicleActivity>")
+
+    def poll(second, frozen):
+        now = datetime(2026, 12, 14, 0, 10, second, tzinfo=timezone.utc)
+        head = header.replace("<ServiceDelivery>", "<ServiceDelivery>"
+                              f"<ResponseTimestamp>{now.isoformat()}</ResponseTimestamp>")
+        parts = [head]
+        for i in range(48):
+            code = "FBRI" if i < 40 else "SSWL"
+            stamp = "2026-12-14T00:05:30Z" if i < 40 and frozen else now.isoformat()
+            item = (activity.replace("FBRI-36205", f"EXAMPLE-{i}")
+                    .replace(">FBRI<", f">{code}<").replace(NOW.isoformat(), stamp))
+            parts.extend(["<VehicleActivity>", item, "</VehicleActivity>"])
+        caplog.clear()
+        result = vm_cycle(lambda: "".join(parts) + footer, tt, live, audit, area, cfg,
+                          LDN, now_utc=now)
+        line, = [line for line in caplog.messages if line.startswith("vm ages:")]
+        assert "response_age_s=0 " in line
+        assert "EXAMPLE-" not in line
+        assert result["vehicles_total"] == 48
+        return result, json.loads(line.split("operators=")[1])
+
+    caplog.set_level("INFO", logger="collector")
+    before, first = poll(17, True)
+    assert (before["candidates"], first["FBRI"]["recent_local"]) == (48, 0)
+    after, second = poll(46, True)
+    assert (after["candidates"], after["stale"]) == (8, 40)
+    assert second["FBRI"]["stale"] == 40
+    assert second["FBRI"]["youngest_stale_s"] == second["FBRI"]["oldest_stale_s"] == 316
+    assert second["SSWL"]["recent_local"] == 8
+    assert second["SSWL"]["stale"] == 0
+    control, fresh = poll(46, False)
+    assert (control["candidates"], fresh["FBRI"]["recent_local"]) == (48, 40)
+
+
+def test_journal_distinguishes_parked_and_recently_stale_records(caplog):
+    tt, live, audit, area, cfg = setup()
+    caplog.set_level("INFO", logger="collector")
+    header, body = VM_FEED.split("<VehicleActivity>")
+    activity, footer = body.split("</VehicleActivity>")
+    samples = [NOW - timedelta(seconds=s) for s in (90, 91, 120, 121, 3600)]
+    xml = header + "".join(
+        "<VehicleActivity>" + activity.replace(NOW.isoformat(), t.isoformat())
+        + "</VehicleActivity>" for t in samples) + footer
+    result = vm_cycle(lambda: xml, tt, live, audit, area,
+                      replace(cfg, max_recorded_age_s=120), LDN, now_utc=NOW)
+    line, = [line for line in caplog.messages if line.startswith("vm ages:")]
+    stats = json.loads(line.split("operators=")[1])["FBRI"]
+    assert stats["local"] == result["candidates"] == 3
+    assert stats["recent_local"] == 1
+    assert stats["stale"] == result["stale"] == 2
+    assert (stats["youngest_stale_s"], stats["oldest_stale_s"]) == (121, 3600)
+
+
+def test_age_log_is_bounded_and_does_not_change_geographic_filter(caplog):
+    tt, live, audit, area, cfg = setup()
+    caplog.set_level("INFO", logger="collector")
+    feed = (VM_FEED.replace(">FBRI<", ">UNLISTED<").replace("51.4500", "52.4500")
+            .replace("<ServiceDelivery>", "<ServiceDelivery>"
+                     "<ResponseTimestamp>bad</ResponseTimestamp>"))
+    result = vm_cycle(lambda: feed, tt, live, audit, area, cfg, LDN, now_utc=NOW)
+    assert result["candidates"] == 0
+    line, = [line for line in caplog.messages if line.startswith("vm ages:")]
+    assert "response_age_s=None" in line and "UNLISTED" not in line
+    assert json.loads(line.split("operators=")[1])["other"]["local"] == 0
 
 
 def test_stale_recorded_at_is_a_ghost_not_a_bus():
