@@ -18,6 +18,13 @@ After many damp waits for rush hour buses in East Bristol, I decided to weaponis
 | `audit-site/` | Source of the **WECA bus punctuality audit** static site, published via GitHub Pages (nightly data push from the Pi). | HTML/CSS/JS | GitHub Pages |
 | `deploy/` | Immutable release deployment, systemd units, health/rollback gates, backups, Slack monitoring and named-tunnel configuration. | Python | Workstation → Pi |
 
+## Live feed monitoring
+
+Every 15 minutes the existing health job checks for failed downloads and for
+fresh local bus positions disappearing while old reports increase. A sustained
+drop still visible at check time triggers one Slack warning. The daily
+update also mentions recent gaps that ended between checks. Neither changes the map, audit figures or posting rules.
+
 ## Architecture
 
 ```
