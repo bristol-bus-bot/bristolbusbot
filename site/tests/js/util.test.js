@@ -45,3 +45,22 @@ test("datetime remains rejected on unrelated elements", () => {
         delete globalThis.document;
     }
 });
+
+
+test("links accept local paths, HTTPS and email only", () => {
+    globalThis.document = fakeDocument();
+    try {
+        for (const href of ["/route/75", "../stop", "stop/1", "?q=a:b", "#times",
+                            "https://example.org/", "HTTPS://example.org", "mailto:hello@example.org"]) {
+            assert.equal(el("a", { href }).attributes.href, href);
+        }
+        for (const href of ["http://example.org", "ftp://example.org", "file:/tmp/sample",
+                            "javascript:void(0)", "data:text/plain,hello", "//example.org",
+                            "  //example.org", "/\\example.org", "java\nscript:void(0)",
+                            "https://", "https:example.org", "custom:thing"]) {
+            assert.throws(() => el("a", { href }), /Refused unsafe href/);
+        }
+    } finally {
+        delete globalThis.document;
+    }
+});

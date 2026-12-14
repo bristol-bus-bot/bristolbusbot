@@ -1,4 +1,19 @@
-/** Create a DOM element using the supported attributes and event handlers. */
+/** @param {string} href */
+function allowedLink(href) {
+    // Browsers can discard controls or interpret a backslash as a slash.
+    if (href !== href.trim() || /[\u0000-\u001f\u007f\\]/.test(href) || href.startsWith("//"))
+        return false;
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(href)) return true; // relative path, query or fragment
+    if (/^mailto:/i.test(href)) return true;
+    if (!/^https:\/\//i.test(href)) return false;
+    try {
+        return new URL(href).protocol === "https:";
+    } catch {
+        return false;
+    }
+}
+
+
 /**
  * @template {keyof HTMLElementTagNameMap} Tag
  * @param {Tag} tag
@@ -20,7 +35,7 @@ export function el(tag, attrs = {}, children = []) {
             node.setAttribute("tabindex", String(value));
         else if (key === "href" && tag === "a") {
             const url = String(value);
-            if (/^\s*(javascript|data):/i.test(url))
+            if (!allowedLink(url))
                 throw new Error(`Refused unsafe href: ${url}`);
             node.setAttribute("href", url);
         }
