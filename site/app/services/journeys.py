@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 MAX_JOURNEY_AGE = timedelta(hours=2)
 
 from collector.matching import DAYS, match_fuzzy
-from collector.timeparse import gtfs_seconds, parse_iso_utc
+from collector.timeparse import gtfs_seconds, parse_iso_utc, service_day_origin_utc
 
 
 LDN = ZoneInfo("Europe/London")
@@ -53,6 +53,7 @@ def _by_route_now(gtfs, line: str, direction_ref: str, operator: str | None,
         (direction_ref or "").lower().strip())
     dir_clause = "AND t.direction_id = ?" if direction_id is not None else ""
     op_clause = "AND a.agency_noc = ?" if operator else ""
+    now_utc = now_local.astimezone(timezone.utc)
     best, best_gap = None, None
     for service_day in (now_local.date(), now_local.date() - timedelta(days=1)):
         service_ids = _active_services(gtfs, service_day)
@@ -74,12 +75,13 @@ def _by_route_now(gtfs, line: str, direction_ref: str, operator: str | None,
               AND t.service_id IN ({placeholders})""", params).fetchall()
         service_midnight = datetime.combine(
             service_day, datetime.min.time(), tzinfo=LDN)
+        origin = service_day_origin_utc(service_midnight)
         for row in rows:
             seconds = gtfs_seconds(row["departure_time"])
             if seconds is None:
                 continue
-            departure = service_midnight + timedelta(seconds=seconds)
-            gap = abs((departure - now_local).total_seconds())
+            departure = origin + timedelta(seconds=seconds)
+            gap = abs((departure - now_utc).total_seconds())
             if best_gap is None or gap < best_gap:
                 best, best_gap = row["trip_id"], gap
 
