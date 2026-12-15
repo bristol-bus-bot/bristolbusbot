@@ -31,7 +31,7 @@ test('Bluesky SDK resumes a session, reads a feed and prepares a post', async ()
             }
         },
     });
-    await agent.login({ identifier: session.handle, password: 'fixture' });
+    await agent.login({ identifier: session.handle, password: crypto.randomUUID() });
     await agent.resumeSession({ ...session });
     assert.equal(agent.session.did, did);
     assert.deepEqual((await agent.getAuthorFeed({ actor: did })).data.feed, []);
