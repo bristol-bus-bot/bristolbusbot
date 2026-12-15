@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-14T23:54:46Z",
+  "updated_at": "2026-12-15T20:59:35Z",
   "facts": [
     {
       "id": "bristol-single-fare-2026",
@@ -23,23 +23,21 @@
       "prompt_hint": "Use the exact £2.60 fare only when a fare comparison genuinely fits the live bus event.",
       "requirements": [
         {
-          "label": "£2.60 fare",
+          "label": "2026 adult fares",
           "alternatives": [
-            "£2.60"
+            "Adult Ticket Prices from 4th January 2026"
           ]
         },
         {
-          "label": "adult single",
+          "label": "single tickets",
           "alternatives": [
-            "adult single",
-            "single fare"
+            "FirstSingle Tickets"
           ]
         },
         {
-          "label": "Bristol fare zone",
+          "label": "Bristol old and new prices",
           "alternatives": [
-            "Bristol fare zone",
-            "Bristol zone"
+            "Bristol £2.50 £2.60"
           ]
         }
       ],
@@ -47,23 +45,21 @@
       "active_until": "2026-12-31",
       "source": {
         "publisher": "First Bus",
-        "title": "Tap On, Tap Off fares",
-        "url": "https://www.firstbus.co.uk/bristol-bath-and-west/tickets/tap-tap",
-        "verified_on": "2026-11-20"
+        "title": "Upcoming fare changes",
+        "url": "https://www.firstbus.co.uk/bristol-bath-and-west/tickets/upcoming-fare-changes",
+        "verified_on": "2026-12-15"
       },
       "verification": {
-        "checked_on": "2026-12-09",
-        "result": "unverified",
+        "checked_on": "2026-12-15",
+        "result": "verified",
         "method": "requirements",
-        "url": "https://www.firstbus.co.uk/bristol-bath-and-west/tickets/tap-tap",
+        "url": "https://www.firstbus.co.uk/bristol-bath-and-west/tickets/upcoming-fare-changes",
         "matched": {
-          "£2.60 fare": "£2.60",
-          "adult single": "adult single"
+          "2026 adult fares": "Adult Ticket Prices from 4th January 2026",
+          "single tickets": "FirstSingle Tickets",
+          "Bristol old and new prices": "Bristol £2.50 £2.60"
         },
-        "missing": [
-          "Bristol fare zone"
-        ],
-        "reason": "not found in the source: Bristol fare zone"
+        "reason": "verified, but review_due stays: it cannot move past active_until 2026-12-31"
       }
     },
     {
@@ -588,46 +584,48 @@
           "SCGL"
         ]
       },
-      "review_due": "2027-01-31",
+      "review_due": "2027-03-15",
       "claim": "From 1 September 2026, Stagecoach West raised most day ticket prices by between 40p and 60p.",
       "prompt_hint": "Use only when a price comparison fits the observed bus. Most, not all, day tickets rose; do not state a specific new price.",
       "requirements": [
         {
-          "label": "Stagecoach West scope",
+          "label": "Stagecoach West",
           "alternatives": [
             "Stagecoach West"
           ]
         },
         {
-          "label": "40p to 60p",
+          "label": "2026 announcement",
           "alternatives": [
-            "40p and 60p",
-            "40p to 60p",
-            "40p-60p"
+            "15th August 2026"
           ]
         },
         {
-          "label": "day ticket",
+          "label": "September increase",
           "alternatives": [
-            "day ticket"
+            "1 September, with day tickets rising by 40p-60p"
           ]
         }
       ],
       "active_from": "2026-09-01",
       "active_until": "2027-08-31",
       "source": {
-        "publisher": "Stagecoach",
-        "title": "Stagecoach West fare changes from 1 September 2026",
-        "url": "https://www.stagecoachbus.com/promos-and-offers/west/Fare-changes",
-        "published_on": "2026-09-01",
-        "verified_on": "2026-10-04"
+        "publisher": "Ross Gazette",
+        "title": "Stagecoach to Increase bus fares with simplified ticket options",
+        "url": "https://www.rossgazette.com/news/stagecoach-to-increase-bus-fares-with-simplified-ticket-options-937348",
+        "published_on": "2026-08-15",
+        "verified_on": "2026-12-15"
       },
       "verification": {
-        "checked_on": "2026-12-14",
-        "result": "unfetchable",
+        "checked_on": "2026-12-15",
+        "result": "verified",
         "method": "requirements",
-        "url": "https://www.stagecoachbus.com/promos-and-offers/west/Fare-changes",
-        "reason": "HTTP 403"
+        "url": "https://www.rossgazette.com/news/stagecoach-to-increase-bus-fares-with-simplified-ticket-options-937348",
+        "matched": {
+          "Stagecoach West": "Stagecoach West",
+          "2026 announcement": "15th August 2026",
+          "September increase": "1 September, with day tickets rising by 40p-60p"
+        }
       }
     },
     {
@@ -639,39 +637,55 @@
           "South Gloucestershire"
         ]
       },
-      "review_due": "2027-01-31",
-      "claim": "As of March 2026, bringing the West of England's buses under public control was not a priority for the combined authority's leadership, which said it would need a region-wide council tax precept to pay for it.",
-      "prompt_hint": "About the institution's position and the funding model; do not name, single out or criticise the mayor personally.",
+      "review_due": "2027-03-15",
+      "claim": "In May 2026, Bristol24/7 reported that the West of England mayor did not prioritise bus franchising because it would mean an extra levy on council tax bills.",
+      "prompt_hint": "Keep this in the past and attribute it to the May report. Do not present a levy as the only possible funding model or name or criticise the mayor personally.",
       "requirements": [
         {
-          "label": "not a priority",
+          "label": "report date",
           "alternatives": [
-            "not a priority"
+            "May 21, 2026"
           ]
         },
         {
-          "label": "public control",
+          "label": "region",
           "alternatives": [
-            "public control",
-            "franchising"
+            "West of England"
+          ]
+        },
+        {
+          "label": "franchising position",
+          "alternatives": [
+            "franchising model is not a priority"
+          ]
+        },
+        {
+          "label": "funding",
+          "alternatives": [
+            "new levy on top of council tax bills"
           ]
         }
       ],
-      "active_from": "2026-03-05",
+      "active_from": "2026-05-21",
       "active_until": "2027-10-21",
       "source": {
-        "publisher": "TransportXtra",
-        "title": "West of England mayor: bringing buses under public control not a priority",
-        "url": "https://www.transportxtra.com/publications/transit/news/80408/west-of-england-mayor--bringing-buses-under-public-control-not-a-priority-/",
-        "published_on": "2026-03-05",
-        "verified_on": "2026-10-21"
+        "publisher": "Bristol24/7",
+        "title": "Bus fare hike in Bristol slowing rise of passenger numbers",
+        "url": "https://www.bristol247.com/news-and-features/news/bus-fare-hike-in-bristol-slowing-rise-of-passenger-numbers/",
+        "published_on": "2026-05-21",
+        "verified_on": "2026-12-15"
       },
       "verification": {
-        "checked_on": "2026-12-14",
-        "result": "unfetchable",
+        "checked_on": "2026-12-15",
+        "result": "verified",
         "method": "requirements",
-        "url": "https://www.transportxtra.com/publications/transit/news/80408/west-of-england-mayor--bringing-buses-under-public-control-not-a-priority-/",
-        "reason": "HTTP 403"
+        "url": "https://www.bristol247.com/news-and-features/news/bus-fare-hike-in-bristol-slowing-rise-of-passenger-numbers/",
+        "matched": {
+          "report date": "May 21, 2026",
+          "region": "West of England",
+          "franchising position": "franchising model is not a priority",
+          "funding": "new levy on top of council tax bills"
+        }
       }
     },
     {
@@ -811,33 +825,48 @@
           "South Gloucestershire"
         ]
       },
-      "review_due": "2027-01-31",
+      "review_due": "2027-03-15",
       "claim": "Under-16s travelled free on West of England buses in summer 2025, making almost 520,000 free journeys in the first four weeks.",
       "prompt_hint": "Summer 2025 holiday scheme, 19 July to 5 September.",
       "requirements": [
         {
-          "label": "520,000",
+          "label": "report date",
           "alternatives": [
-            "520,000",
-            "half a million"
+            "21 August 2025"
+          ]
+        },
+        {
+          "label": "holiday period",
+          "alternatives": [
+            "first four weeks of the school summer holidays"
+          ]
+        },
+        {
+          "label": "journeys and age",
+          "alternatives": [
+            "almost 520,000 free bus journeys were taken by under 16s"
           ]
         }
       ],
       "active_from": "2025-08-15",
       "active_until": "2027-10-21",
       "source": {
-        "publisher": "Travelwest",
+        "publisher": "West of England Mayoral Combined Authority",
         "title": "Over half a million free kids bus journeys in first month",
-        "url": "https://travelwest.info/?p=28944",
-        "published_on": "2025-08-15",
-        "verified_on": "2026-10-21"
+        "url": "https://www.westofengland-ca.gov.uk/news/over-half-a-million-free-kids-bus-journeys-in-first-month/",
+        "published_on": "2025-08-21",
+        "verified_on": "2026-12-15"
       },
       "verification": {
-        "checked_on": "2026-12-14",
-        "result": "unfetchable",
+        "checked_on": "2026-12-15",
+        "result": "verified",
         "method": "requirements",
-        "url": "https://travelwest.info/?p=28944",
-        "reason": "HTTP 404"
+        "url": "https://www.westofengland-ca.gov.uk/news/over-half-a-million-free-kids-bus-journeys-in-first-month/",
+        "matched": {
+          "report date": "21 August 2025",
+          "holiday period": "first four weeks of the school summer holidays",
+          "journeys and age": "almost 520,000 free bus journeys were taken by under 16s"
+        }
       }
     },
     {
