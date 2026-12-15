@@ -301,6 +301,12 @@ def test_html_text_drops_scripts_and_reads_entities():
     assert recheck.normalise(text) == "mayor welcomes funding"
 
 
+def test_ross_gazette_requires_https_and_the_right_domain():
+    assert recheck.host_allowed("https://www.rossgazette.com/news/example")
+    assert not recheck.host_allowed("http://www.rossgazette.com/news/example")
+    assert not recheck.host_allowed("https://rossgazette.com.example/news/example")
+
+
 def test_a_source_outside_the_allowlist_is_refused():
     with pytest.raises(recheck.FetchError, match="ALLOWED_SOURCE_HOSTS"):
         recheck.fetch_source("https://example.com/page")

@@ -25,6 +25,7 @@ ALLOWED_SOURCE_HOSTS = {
     "theguardian.com",
     "bristol247.com",
     "bristolpost.co.uk",
+    "rossgazette.com",
     "route-one.net",
     "cbwmagazine.com",
     "travelwest.info",
