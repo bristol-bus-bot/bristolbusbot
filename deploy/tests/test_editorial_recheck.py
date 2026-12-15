@@ -113,11 +113,15 @@ def test_extension_never_passes_active_until_and_never_moves_backwards():
 def test_the_bristol_single_fare_fact_is_never_extended_past_its_end():
     document = json.loads(CONTEXT_PATH.read_text(encoding="utf-8"))
     single = next(f for f in document["facts"] if f["id"] == "bristol-single-fare-2026")
-    page = "An adult single in the Bristol fare zone costs £2.60."
+    page = ("Adult Ticket Prices from 4th January 2026. FirstSingle Tickets. "
+            "Zone Old price New price Bristol £2.50 £2.60 Bath £2.50 £2.60")
     outcome = recheck.check_fact(single, TODAY, fetcher(page))
     assert outcome.result == "verified"
     assert outcome.new_due is None
     assert "active_until 2026-12-31" in outcome.reason
+    # Another zone can still show £2.60 when Bristol's fare changes.
+    changed = page.replace("Bristol £2.50 £2.60", "Bristol £2.50 £2.80")
+    assert recheck.check_fact(single, TODAY, fetcher(changed)).result == "unverified"
 
 
 def test_an_unfetchable_source_is_never_verified():
