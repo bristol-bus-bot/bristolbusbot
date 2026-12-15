@@ -170,6 +170,8 @@
 .bus-tooltip { width: 250px; overflow: hidden; border-radius: 14px; background: var(--surface-1); }
 .bt-livery { height: 7px; }
 .bt-body { padding: 12px 13px 13px; }
+.bt-recorded, .bt-paint { display: block; color: var(--fg-2); font-size: 12px; overflow-wrap: anywhere; }
+.bt-recorded time, .vs-live-source time { display: block; font-variant-numeric: tabular-nums; }
 .bt-route { display: flex; align-items: baseline; gap: 7px; padding-right: 22px; }
 .bt-line { color: var(--fg-1); font-size: var(--t-h2); font-weight: 800; }
 .bt-dest { overflow: hidden; color: var(--fg-2); font-size: 11px;

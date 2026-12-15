@@ -104,6 +104,7 @@
 
         <section aria-labelledby="routes-title">
             <h2 id="routes-title">Routes observed</h2>
+            {% if profile.routes|selectattr('page')|list %}<p class="profile-note">Select a linked route number to see results for all buses on that route.</p>{% endif %}
             <ul class="profile-routes">
             {% for route in profile.routes %}
                 <li>

@@ -86,6 +86,10 @@ def test_compact_headline_and_vehicle_links_use_fresh_published_snapshot(
     index = client.get("/")
     assert index.status_code == 200
     assert b"55.0% on time" in index.data
+    assert b'popovertarget="timing-help"' in index.data
+    assert b'id="timing-help" class="about-panel" popover' in index.data
+    assert b"14 to 16 July" in index.data
+    assert b"15 journeys and 45 timing-point readings" in index.data
     assert b"Full methodology" not in index.data
     header_start = index.data.index(b"<header")
     header_end = index.data.index(b"</header>", header_start)

@@ -1,8 +1,7 @@
 /** Unified journey, vehicle identity and observed-record sidebar. */
 import { el, replaceContent } from "./util.js";
-import { liveryColor } from "./map_render.js";
+import { liveryColor, locationUpdate } from "./map_render.js";
 import { plate } from "./vehicle_card.js";
-import { positionAge } from "./marker_motion.js";
 import {
     delayDotColumns,
     formatServiceDate,
@@ -490,8 +489,7 @@ function liveBand(ctx, routeColor) {
                 "aria-hidden": "true",
             }),
             el("strong", {}, [status.longText]),
-            el("span", { class: "vs-live-source", title: bus.recordedAt || "",
-                "data-position-recorded": bus.recordedAt || "" }, [positionAge(bus)]),
+            locationUpdate(bus, "vs-live-source"),
         ]),
         el("div", { class: "vs-live-route" }, [
             el("span", { class: "vs-live-route-number" }, [bus.line || "–"]),

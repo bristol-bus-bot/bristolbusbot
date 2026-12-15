@@ -2,8 +2,24 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 globalThis.window = { BBB: {} };
-const { busIcon, depotIcon, featuredPostBadge } = await import(
+const { busIcon, depotIcon, featuredPostBadge, locationUpdate } = await import(
     "../../static/js/map_render.js");
+
+test("the exact UK time stays visible alongside the changing location age", t => {
+    globalThis.document = {
+        createElement: tag => ({ tag, children: [], setAttribute(k, v) { this[k] = v; },
+            appendChild(child) { this.children.push(child); } }),
+        createTextNode: text => text,
+    };
+    t.after(() => { delete globalThis.document; });
+    const recordedAt = "2026-07-01T12:30:00Z";
+    const [age, time] = locationUpdate({ recordedAt }, "bt-recorded").children;
+    assert.equal(age["data-position-recorded"], recordedAt);
+    assert.equal(time.tag, "time");
+    assert.equal(time.datetime, recordedAt);
+    assert.match(time.children[0], /13:30:00/);
+    assert.equal(locationUpdate({}, "bt-recorded").children.length, 1);
+});
 
 test("missing timing uses a neutral marker and accessible explanation", () => {
     globalThis.L = { divIcon: options => options };

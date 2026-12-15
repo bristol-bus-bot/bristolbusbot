@@ -76,6 +76,18 @@ test('controller shows the route, ignores late answers, uses target_pct and clea
     assert.match(html, /another journey/);
     assert.match(html, /other 5/);
     assert.match(html, /rh-ok/);
+    const strip = host.children.find(n => n.className === 'rh-strip');
+    const detail = host.children.find(n => n.className === 'rh-detail');
+    for (const [i, key] of [' ', 'Enter'].entries()) {
+        const cell = strip.children[i];
+        assert.equal(cell.attributes.role, 'button');
+        let prevented = false;
+        cell.onkeydown({ key, preventDefault() { prevented = true; } });
+        assert.equal(prevented, true);
+        assert.equal(detail.textContent, cell.attributes.title);
+    }
+    strip.children[2].onclick();
+    assert.equal(detail.textContent, strip.children[2].attributes.title);
     assert.doesNotMatch(html, /rh-good/);
     assert.equal(host.hidden, false);
     controller.clear();

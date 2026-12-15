@@ -93,6 +93,7 @@ def index():
     return render_template(
         "index.html",
         audit_headline=audit.headline(),
+        audit_period=route_period_label,
         carto_basemap_key=cfg.carto_basemap_key,
         kofi_url=_kofi_url(cfg.kofi_url),
     )

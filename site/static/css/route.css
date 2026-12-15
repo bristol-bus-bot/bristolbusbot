@@ -63,38 +63,47 @@
   vertical-align: -1px;
 }
 
-.route-hours {
-  display: flex;
-  gap: 3px;
-  align-items: flex-end;
-  height: 110px;
-  padding-top: 6px;
-  border-bottom: 1px solid var(--line-2);
+.weekday-chart {
+  position: relative;
+  margin: 16px 0;
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 30px 3px;
+  padding: 2.5rem 0 24px;
 }
 
-.route-hour {
-  flex: 1;
+.route-column {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  height: 104px;
   min-width: 0;
-  border-radius: 2px 2px 0 0;
+  cursor: pointer;
+  background: var(--surface-2);
+  border-bottom: 1px solid var(--line-2);
 }
+.route-column input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.route-column:has(:focus-visible) { outline: 3px solid var(--fg-1); outline-offset: 1px; }
+.route-hour { border-radius: 3px 3px 0 0; }
+.route-column:has(:checked) .route-hour { box-shadow: inset 0 0 0 2px var(--fg-1); }
 
 .route-hour.is-good { background: var(--uk-green); }
 .route-hour.is-ok { background: #f0a30a; }
 .route-hour.is-poor { background: var(--uk-red); }
 
-.route-hour-labels {
-  display: flex;
-  gap: 3px;
-  margin-top: 4px;
-  color: var(--fg-3);
-  font-size: var(--t-label);
+.route-tick {
+  height: 0;
+  text-align: center;
+  font: 500 12px/2 var(--font-mono);
 }
-
-.route-hour-labels span {
-  flex: 1;
-  min-width: 0;
-  overflow: visible;
-  white-space: nowrap;
+.route-reading { position: absolute; top: 0; left: 0; font-size: .95rem; }
+.route-column input:not(:checked) ~ .route-reading,
+.weekday-chart:has(:checked) .route-hint { display: none; }
+.route-hint { color: var(--fg-2); }
+@media (max-width: 650px) {
+  .weekday-chart { grid-auto-flow: row; grid-template-columns: repeat(10, 1fr); }
+  .route-column { height: 72px; }
 }
 
 .route-vehicles {

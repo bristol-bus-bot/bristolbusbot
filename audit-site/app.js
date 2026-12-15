@@ -93,13 +93,24 @@ function lastTargetYearLabel() {
   return (state.lastTargetFinancialYear || "the previous year").replace("-", "–");
 }
 
+// IDs are fixed by the caller. Published text must stay plain text.
+function infoButton(id, label, text) {
+  return `<button type="button" class="info" aria-label="${escapeHTML(label)}" popovertarget="${id}">i</button>
+    <span class="info-panel" id="${id}" popover>
+      <strong>${escapeHTML(label)}</strong>
+      <button type="button" popovertarget="${id}" popovertargetaction="hide" aria-label="Close">×</button>
+      ${escapeHTML(text)}
+    </span>`;
+}
+
 function targetReferenceHTML() {
-  const source = escapeHTML(state.targetSource || "published WECA target schedule");
+  const source = state.targetSource || "Published WECA target schedule";
   const url = safeHTTPURL(state.targetSourceUrl);
   const label = targetPending()
     ? `${finiteNumber(state.target)}% (${escapeHTML(lastTargetYearLabel())}, last published)`
     : `${finiteNumber(state.target)}% target · ${escapeHTML(targetYearLabel())}`;
-  return url ? `<a href="${escapeHTML(url)}" title="${source}" target="_blank" rel="noopener noreferrer">${label}</a>` : label;
+  const reference = url ? `<a href="${escapeHTML(url)}" target="_blank" rel="noopener noreferrer">${label}</a>` : label;
+  return reference + infoButton("target-source", "Target source", source);
 }
 
 function renderTargetContext() {
@@ -108,8 +119,7 @@ function renderTargetContext() {
     ? `${finiteNumber(state.target)}% · ${lastTargetYearLabel()} last published`
     : `${finiteNumber(state.target)}% target`;
   ["geo-target-note", "route-target-note"].forEach((id) => {
-    $(id).textContent = key;
-    $(id).title = "Green means at or above " + key;
+    $(id).textContent = "Green means at or above " + key;
   });
 }
 
@@ -318,6 +328,19 @@ function hourStripHTML(byKind, hourly, title, isRoute = false) {
       ${escapeHTML(format.shortDate(hourly.window.from))} to ${escapeHTML(format.shortDate(hourly.window.to))}</p>`;
 }
 
+function wireSelection(item, show) {
+  item.setAttribute("role", "button");
+  item.setAttribute("aria-label", item.dataset.detail);
+  item.addEventListener("click", show);
+  item.addEventListener("focus", show);
+  item.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      show();
+    }
+  });
+}
+
 function wireHourControls(container, redraw) {
   container.querySelectorAll(".hour-cell").forEach((cell) => {
     const show = () => {
@@ -326,8 +349,7 @@ function wireHourControls(container, redraw) {
       cell.classList.add("picked");
       detail.textContent = cell.dataset.detail;
     };
-    cell.addEventListener("click", show);
-    cell.addEventListener("focus", show);
+    wireSelection(cell, show);
   });
   container.querySelectorAll(".hctl").forEach((button) => {
     button.addEventListener("click", () => {
@@ -580,7 +602,7 @@ function renderStrictFigure(overall) {
   if (!strict) return;
   element.style.left = Math.max(0, Math.min(100, strict.pct)) + "%";
   label.textContent = `${strict.pct.toFixed(1)}% if early arrivals at the last stop count as early`;
-  element.title = `Counting ${Math.round(strict.finalEarly).toLocaleString("en-GB")} early last-stop readings as early instead of on time`;
+  label.textContent += ` (${Math.round(strict.finalEarly).toLocaleString("en-GB")} readings)`;
 }
 
 function positionTargetLabel() {
@@ -602,7 +624,7 @@ function renderHeadline(opData) {
   $("h-inten").textContent = hasReadings(overall) ? inTen(pct) : "–";
   $("h-pct").textContent = hasReadings(overall) ? `on time (${finiteNumber(pct).toFixed(1)}%)` : "no readings";
   // How the rest missed, for the network or operator (planning #123).
-  $("h-split").innerHTML = hasReadings(overall) ? arrivalSplitHTML(overall, true) : "";
+  $("h-split").innerHTML = hasReadings(overall) ? arrivalSplitHTML(overall) : "";
   renderSixBands();
   renderStrictFigure(overall);
   $("h-fill").style.width = Math.min(100, finiteNumber(pct)) + "%";
@@ -695,7 +717,9 @@ function renderRouteList() {
 function selectRoute(route) {
   state.selectedRoute = route;
   renderRouteList();
-  renderRouteDetail();
+  renderRouteDetail().then(() => {
+    if (state.selectedRoute === route) $("detail").querySelector('[role="region"]')?.focus();
+  });
 }
 
 function closeRoute() {
@@ -727,11 +751,12 @@ async function renderRouteDetail() {
   const byKind = hourly?.routes?.[row.route];
   const fit = strongestStretches(segments?.routes?.[row.route], ["tight", "slack"]).slice(0, 4);
   const scale = Math.max(1, ...fit.map((s) => Math.max(finiteNumber(s.timetable_min), finiteNumber(s.typical_min))));
-  box.innerHTML = `<div class="card" role="region" aria-label="Route ${route}">
+  box.innerHTML = `<div class="card" role="region" tabindex="-1" aria-label="Route ${route}">
     <div class="detail-head">
       <span class="badge big">${escapeHTML(number)}</span>${operatorLabel ? `<span class="small">${escapeHTML(operatorLabel)}</span>` : ""}
       <span class="verdict" style="color:${colour}">${inTen(row.on_time_pct)} on time</span>
-      ${row.frequent ? '<span class="tag freq" title="High-frequency service: officially judged by waiting time, not timetable punctuality">frequent</span>' : ""}
+      ${row.frequent ? `<span class="tag freq">frequent${infoButton("frequent-help", "Frequent service",
+        "Official assessments use waiting times for frequent services. This chart compares readings with the timetable.")}</span>` : ""}
       ${limitedEvidence(row) ? '<span class="small faint">few readings</span>' : ""}
       <button class="close" type="button" id="close">Close</button>
     </div>
@@ -762,7 +787,13 @@ async function renderRouteDetail() {
 }
 
 /** Early, on time, late and very late as one bar, so "6 in 10 on time" says how the rest missed. */
-function arrivalSplitHTML(row, showDefinitions = false) {
+function bandDefinitions(parts) {
+  return `<details class="bands"><summary>What do these mean?</summary>
+    <ul>${parts.map(([, label, what]) => `<li><strong>${escapeHTML(label)}:</strong> ${escapeHTML(what)}.</li>`).join("")}</ul>
+  </details>`;
+}
+
+function arrivalSplitHTML(row) {
   const readings = finiteNumber(row.readings_in_gate);
   if (!readings) return "";
   const veryLate = row.very_late == null ? null : Math.min(finiteNumber(row.very_late), finiteNumber(row.late));
@@ -777,9 +808,7 @@ function arrivalSplitHTML(row, showDefinitions = false) {
     parts.map(([key, label, what, n]) => `<i class="${key}" style="width:${pct(n)}%" title="${escapeHTML(label)}: ${Math.round(pct(n))}% · ${escapeHTML(what)}"><span aria-hidden="true">${pct(n) >= 12 ? Math.round(pct(n)) + "%" : ""}</span></i>`).join("")}</div>
     <ul class="split-legend">${parts.map(([key, label, what, n]) =>
       `<li><i class="${key}"></i><strong>${Math.round(pct(n))}%</strong> ${escapeHTML(label.toLowerCase())}</li>`).join("")}</ul>
-    ${showDefinitions ? `<details class="bands"><summary>What do these mean?</summary>
-      <ul>${parts.map(([, label, what]) => `<li><strong>${escapeHTML(label)}:</strong> ${escapeHTML(what)}.</li>`).join("")}</ul>
-    </details>` : ""}`;
+    ${bandDefinitions(parts)}`;
 }
 
 // All six bands (planning #124): the same colours, lighter and darker.
@@ -801,7 +830,8 @@ function sixBandHTML(counts) {
   return `<div class="split six" role="img" aria-label="${escapeHTML(SIX_BANDS.map(([, label, what], i) => `${label} ${Math.round(pct(values[i]))}%: ${what}`).join(", "))}">${
     SIX_BANDS.map(([key, label, what], i) => `<i class="${key}" style="width:${pct(values[i])}%" title="${escapeHTML(label)}: ${Math.round(pct(values[i]))}% · ${escapeHTML(what)}"><span aria-hidden="true">${pct(values[i]) >= 12 ? Math.round(pct(values[i])) + "%" : ""}</span></i>`).join("")}</div>
     <ul class="split-legend">${SIX_BANDS.map(([key, , , shortLabel], i) =>
-      `<li><i class="${key}"></i><strong>${Math.round(pct(values[i]))}%</strong> ${escapeHTML(shortLabel)}</li>`).join("")}</ul>`;
+      `<li><i class="${key}"></i><strong>${Math.round(pct(values[i]))}%</strong> ${escapeHTML(shortLabel)}</li>`).join("")}</ul>
+    ${bandDefinitions(SIX_BANDS)}`;
 }
 
 async function renderSixBands() {
@@ -921,8 +951,7 @@ async function renderMap(opData) {
       $("map-d").innerHTML = escapeHTML(shape.dataset.detail) + (why ? `.${why}` : "");
       wireWardRoutes($("map-d"));
     };
-    shape.addEventListener("click", show);
-    shape.addEventListener("focus", show);
+    wireSelection(shape, show);
   });
 }
 
@@ -962,11 +991,11 @@ function rankRow(row) {
   const colour = verdict(row.on_time_pct);
   const pct = finiteNumber(row.on_time_pct);
   const why = wardRoutesHTML(row);
-  const name = why ? `<button type="button" class="ward-name" aria-expanded="false">${key}</button>` : `<span>${key}</span>`;
-  return `<li class="${limitedEvidence(row) ? "lim" : ""}" title="${key}: ${pct.toFixed(1)}% from ${finiteNumber(row.readings_in_gate).toLocaleString()} readings">${name}
+  const name = `<button type="button" class="ward-name" aria-expanded="false">${key}</button>`;
+  return `<li class="${limitedEvidence(row) ? "lim" : ""}">${name}
     <span class="mini"><i style="width:${Math.min(100, pct)}%;background:${colour}"></i><b style="left:${state.target}%"></b></span>
     <span class="pct" style="color:${colour}">${Math.round(pct)}%</span></li>`
-    + (why ? `<li class="ward-why" hidden>${key}: ${inTen(pct)} on time.${why}</li>` : "");
+    + `<li class="ward-why" hidden>${key}: ${pct.toFixed(1)}% on time from ${finiteNumber(row.readings_in_gate).toLocaleString("en-GB")} readings.${why}</li>`;
 }
 
 function renderWards(opData) {
@@ -1066,13 +1095,14 @@ function renderFleet(opData) {
     `<span><i style="background:${colour}"></i>${label} ${buses[key]} · ${Math.round((100 * buses[key]) / allBuses)}%</span>`).join("");
 
   const rows = state.fleetAll ? fleet : fleet.slice(0, MODELS_SHOWN);
-  $("fleet").innerHTML = rows.map((m) => {
+  $("fleet").innerHTML = rows.map((m, index) => {
     const power = powerOf(m);
     const tag = power === "electric" ? '<span class="tag">electric</span>'
       : power === "gas" ? '<span class="tag gas">gas</span>' : "";
     return `<tr><td><a href="${escapeHTML(wikiLink(m.model))}" target="_blank" rel="noopener noreferrer">${escapeHTML(m.model)}</a>${tag}</td>
       <td class="num">${finiteNumber(m.vehicles)}</td>
-      <td class="num" style="color:${verdict(m.on_time_pct)}" title="from ${finiteNumber(m.readings_in_gate).toLocaleString()} readings">${hasReadings(m) ? Math.round(m.on_time_pct) + "%" : "–"}</td></tr>`;
+      <td class="num" style="color:${verdict(m.on_time_pct)}">${hasReadings(m) ? Math.round(m.on_time_pct) + "%" : "–"}${infoButton(
+        "fleet-count-" + index, "Readings for " + m.model, finiteNumber(m.readings_in_gate).toLocaleString("en-GB") + " timing-point readings")}</td></tr>`;
   }).join("");
   $("fleet-more").hidden = fleet.length <= MODELS_SHOWN;
   $("fleet-more").textContent = state.fleetAll ? "Show fewer" : `All ${fleet.length} models`;
@@ -1256,7 +1286,7 @@ function wireControls() {
     renderFleet(currentOpData());
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && $("detail").classList.contains("open")
+    if (event.key === "Escape" && !document.querySelector(".info-panel:popover-open") && $("detail").classList.contains("open")
         && window.matchMedia("(max-width: 860px)").matches) closeRoute();
   });
 }

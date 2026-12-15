@@ -49,7 +49,8 @@
                 <svg xmlns="http://www.w3.org/2000/svg" width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
                 <span id="count-depot">0</span><span class="stat-label">at depot</span>
             </button>
-            <button type="button" class="stat-chip stat-depot" data-status-filter="unknown" aria-pressed="false" aria-label="Filter map to buses with timing unavailable" title="Live position available; punctuality could not be calculated"><span class="stat-dot"></span><span id="count-unknown">0</span><span class="stat-label">no timing</span></button>
+            <button type="button" class="stat-chip stat-depot" data-status-filter="unknown" aria-pressed="false" aria-label="Filter map to buses with timing unavailable" aria-describedby="timing-note"><span class="stat-dot"></span><span id="count-unknown">0</span><span class="stat-label">no timing</span></button>
+            <button type="button" class="icon-link about-link timing-info" popovertarget="timing-help" aria-label="Explain bus timings and audit figures">ⓘ</button>
         </div>
 
         <!-- Layer toggles (desktop) -->
@@ -76,7 +77,7 @@
             <a id="audit-headline-link"
                class="audit-headline-link"
                href="https://bristol-bus-bot.github.io/weca-bus-audit/"
-               title="{{ audit_headline.qualification.status|capitalize }} observed sample: {{ audit_headline.qualification.journeys }} journeys, {{ audit_headline.readings }} timing-point measurements, {{ audit_headline.measurement_start }} through {{ audit_headline.through_date }}. View the audit for sampling and coverage limitations."
+               aria-describedby="audit-sample"
                aria-label="Independent bus punctuality audit: {{ audit_headline.on_time_pct }} percent on time; view method and results">
                 {{ audit_headline.on_time_pct }}% on time &#8599;
             </a>
@@ -130,6 +131,18 @@
         </div>
         </div>
     </header>
+
+    <div id="timing-help" class="about-panel" popover>
+        <button type="button" class="about-close" popovertarget="timing-help" popovertargetaction="hide" aria-label="Close">×</button>
+        <h2>Bus timings</h2>
+        <p id="timing-note"><strong>No timing</strong> means we have a live position but can't tell whether the bus is on time.</p>
+        <p>Choose a status to show only those buses. Choose it again to clear the filter.</p>
+        {% if audit_headline %}
+        {% set period = audit_period(audit_headline.measurement_start, audit_headline.through_date) %}
+        <p id="audit-sample"><strong>{{ audit_headline.on_time_pct }}% on time</strong> in the audit{% if period %} ({{ period }}){% endif %}. The {{ audit_headline.qualification.status }} sample covers {{ audit_headline.qualification.journeys }} journeys and {{ audit_headline.readings }} timing-point readings.</p>
+        <a href="https://bristol-bus-bot.github.io/weca-bus-audit/">How the audit measures coverage</a>
+        {% endif %}
+    </div>
 
     {#- Server-rendered so search engines read it; a person opens it with the
         ⓘ button. A popover needs no script, so the CSP is unaffected. #}

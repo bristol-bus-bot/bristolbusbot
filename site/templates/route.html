@@ -56,11 +56,16 @@
         <section aria-labelledby="hours-title">
             <h2 id="hours-title">Time of day</h2>
             <p>{% if route.worst_hour %}On weekdays it's worst {{ route.worst_hour }}. {% endif %}Each bar is the share of weekday readings on time in that hour.</p>
-            <div class="route-hours" role="img" aria-label="{% for h in route.hours %}{{ h.label }} {{ h.pct }}% on time{% if not loop.last %}, {% endif %}{% endfor %}">
-                {% for h in route.hours %}<span class="route-hour is-{{ h.level }}" style="height:{{ [h.pct, 3]|max }}%" title="{{ h.label }}: {{ h.pct }}% on time"></span>{% endfor %}
-            </div>
-            <div class="route-hour-labels" aria-hidden="true">
-                {% for h in route.hours %}<span>{% if h.hour % 3 == 0 %}{{ h.label }}{% endif %}</span>{% endfor %}
+            <div class="weekday-chart" role="radiogroup" aria-label="Weekday readings by hour">
+                {% for h in route.hours %}
+                <label class="route-column" title="{{ h.label }}: {{ h.pct }}% on time">
+                    <input type="radio" name="weekday-hour" aria-label="{{ h.label }}: {{ h.pct }}% on time">
+                    <span class="route-hour is-{{ h.level }}" style="height:{{ [h.pct, 3]|max }}%"></span>
+                    <span class="route-tick" aria-hidden="true">{{ "%02d"|format(h.hour) }}</span>
+                    <strong class="route-reading" aria-hidden="true">{{ h.label }} · {{ h.pct }}% on time</strong>
+                </label>
+                {% endfor %}
+                <span class="route-reading route-hint">Select a bar for the exact figure</span>
             </div>
         </section>
         {% endif %}

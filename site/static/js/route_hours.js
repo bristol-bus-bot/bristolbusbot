@@ -82,14 +82,19 @@ export function createRouteHoursController(host, fetcher = fetch) {
         if (!data) return;
         const cells = hourCells(data.hours, kind, data.min_readings);
         const detail = el('p', { class: 'rh-detail', 'aria-live': 'polite' },
-            [cells.length ? 'Tap an hour for its figures.' : '']);
+            [cells.length ? 'Select an hour for its figures.' : '']);
         const strip = el('ol', { class: 'rh-strip', 'aria-label': `Route ${data.route} on time by hour` },
             cells.map(cell => {
                 const item = el('li', {
                     class: `rh-cell rh-${cellLevel(cell, data.target_pct ?? 87)}${cell.low ? ' rh-low' : ''}`,
-                    title: cellText(cell), tabindex: 0,
+                    title: cellText(cell), tabindex: 0, role: 'button',
                     onClick: () => { detail.textContent = cellText(cell); },
-                    onKeyDown: event => { if (event.key === 'Enter') detail.textContent = cellText(cell); },
+                    onKeyDown: event => {
+                        if (event.key === 'Enter' || event.key === ' ') {
+                            event.preventDefault();
+                            detail.textContent = cellText(cell);
+                        }
+                    },
                 }, [
                     el('span', { class: 'rh-sr' }, [cellText(cell)]),
                     el('span', { class: 'rh-tick', 'aria-hidden': 'true' }, [cell.hour % 3 === 0 ? String(cell.hour).padStart(2, '0') : '']),

@@ -72,6 +72,9 @@ def test_a_route_page_shows_its_figures_in_plain_words(app, client, tmp_path):
     assert "959 of 992" in html and "+3 min" in html
     assert "(4 to 31 October)" in html
     assert "worst around 6pm" in html
+    assert 'role="radiogroup" aria-label="Weekday readings by hour"' in html
+    assert 'type="radio" name="weekday-hour" aria-label="6pm: 23% on time"' in html
+    assert '6pm · 23% on time' in html
     assert "Cotham Hill (Kingsdown) to Baldwin Street (Bristol City Centre)" in html
     assert '<link rel="canonical" href="https://bristolbuses.live/routes/first/72">' in html
     assert response.headers["Cache-Control"] == "public, max-age=0, s-maxage=3600"

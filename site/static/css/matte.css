@@ -1828,6 +1828,8 @@ span.vs-stop-name {
   cursor: pointer;
 }
 
+.timing-info { font-size: 20px; min-width: 32px; min-height: 32px; }
+
 .about-link:hover,
 .about-link:focus-visible {
   color: var(--fg-1);
