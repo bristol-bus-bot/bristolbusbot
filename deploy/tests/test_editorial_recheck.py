@@ -176,8 +176,17 @@ def test_the_fetch_cap_turns_further_sources_into_unfetchable():
 
 def test_a_real_run_changes_only_allowed_fields_and_still_validates(tmp_path):
     path = tmp_path / "editorial-context.json"
-    path.write_bytes(CONTEXT_PATH.read_bytes())
-    before = json.loads(path.read_text(encoding="utf-8"))
+    before = json.loads(CONTEXT_PATH.read_text(encoding="utf-8"))
+    # Simulate the December run even after the live facts have been renewed.
+    due = {"bristol-single-fare-2026": "2026-12-31",
+           "liverpool-metro-franchising-2026": "2027-01-31",
+           "weca-bus-funding-2025-2029": "2027-01-31"}
+    for item in before["facts"]:
+        if item["id"] in due:
+            item["review_due"] = due[item["id"]]
+            item["source"]["verified_on"] = "2026-12-01"
+            item.pop("verification", None)
+    path.write_text(json.dumps(before), encoding="utf-8")
 
     def fetch(url):
         return url, " ".join(alternative for f in before["facts"]
@@ -212,8 +221,9 @@ def test_a_second_run_with_the_same_results_changes_nothing(tmp_path):
 
 def guarded_pair():
     base = json.loads(CONTEXT_PATH.read_text(encoding="utf-8"))
+    base["facts"] = [fact()]
     head = copy.deepcopy(base)
-    target = next(f for f in head["facts"] if f["id"] == "weca-bus-funding-2025-2029")
+    target = head["facts"][0]
     target["review_due"] = "2027-03-09"
     target["source"]["verified_on"] = "2026-12-09"
     target["verification"] = {"checked_on": "2026-12-09", "result": "verified",
