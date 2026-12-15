@@ -104,6 +104,19 @@ test('the checked-in editorial context is valid and contains no Bee Network clai
 });
 
 
+test('Ross Gazette sources require HTTPS and the right domain', () => {
+  const source = { ...SOURCE, publisher: 'Ross Gazette', url: 'https://www.rossgazette.com/news/example' };
+  const document = documentWith({ facts: [{
+    id: 'west-day-tickets', claim: 'Day ticket prices changed.', prompt_hint: 'Use for fares.',
+    requirements: REQUIREMENTS, active_from: '2026-09-01', active_until: '2027-08-31', source,
+  }] });
+  assert.doesNotThrow(() => validateEditorialDocument(document));
+  for (const url of ['http://www.rossgazette.com/news/example', 'https://rossgazette.com.example/news/example']) {
+    source.url = url;
+    assert.throws(() => validateEditorialDocument(document), /allowlisted/);
+  }
+});
+
 test('the validator refuses Bee Network claims and non-allowlisted sources', () => {
   const bee = documentWith({
     facts: [{
