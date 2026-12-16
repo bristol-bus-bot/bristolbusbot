@@ -82,7 +82,7 @@ export function createRouteHoursController(host, fetcher = fetch) {
         if (!data) return;
         const cells = hourCells(data.hours, kind, data.min_readings);
         const detail = el('p', { class: 'rh-detail', 'aria-live': 'polite' },
-            [cells.length ? 'Select an hour for its figures.' : '']);
+            [cells.length ? 'Tap an hour for its figures.' : '']);
         const strip = el('ol', { class: 'rh-strip', 'aria-label': `Route ${data.route} on time by hour` },
             cells.map(cell => {
                 const item = el('li', {

@@ -48,8 +48,7 @@ def test_current_target_year_and_source_drive_every_comparison():
     assert "data.current_target_financial_year" in source
     assert "data.current_target_source_url" in source
     assert "safeHTTPURL(state.targetSourceUrl)" in source
-    assert 'infoButton("target-source", "Target source", source)' in source
-    assert "${escapeHTML(text)}" in source.split("function infoButton", 1)[1].split("function targetReferenceHTML", 1)[0]
+    assert "escapeHTML(state.targetSource" in source
     for marker in (
             'id="h-tgt-label"',
             'id="geo-target-note"',
@@ -206,10 +205,7 @@ def test_headline_shows_how_the_rest_missed():
     source = (ROOT / "app.js").read_text(encoding="utf-8")
     html = (ROOT / "index.html").read_text(encoding="utf-8")
     assert 'id="h-split"' in html
-    assert '$("h-split").innerHTML = hasReadings(overall) ? arrivalSplitHTML(overall) : "";' in source
-    assert "${arrivalSplitHTML(row)}" in source
-    assert "${bandDefinitions(parts)}" in source
-    assert "${bandDefinitions(SIX_BANDS)}" in source
+    assert '$("h-split").innerHTML = hasReadings(overall) ? arrivalSplitHTML(overall, true) : "";' in source
 
 
 def test_six_bands_open_on_tap_from_the_lazy_file():

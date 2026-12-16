@@ -140,23 +140,11 @@ function tooltipStatus(bus) {
     return statusPresentation(bus);
 }
 
-const ukTime = new Intl.DateTimeFormat("en-GB", {
-    timeZone: "Europe/London", dateStyle: "medium", timeStyle: "medium",
-});
-
-export function locationUpdate(bus, className) {
-    const stamp = Date.parse(bus.recordedAt);
-    return el("span", { class: className }, [
-        el("span", { "data-position-recorded": bus.recordedAt || "" }, [positionAge(bus)]),
-        Number.isFinite(stamp) ? el("time", { datetime: bus.recordedAt }, [ukTime.format(stamp)]) : null,
-    ]);
-}
-
 export function busPopup(bus, featuredPost = null) {
     const status = tooltipStatus(bus);
     const livery = el("div", {
         class: "bt-livery",
-        "aria-hidden": "true",
+        title: bus.livery?.name || "Vehicle livery",
     });
     livery.style.background = bus.livery?.left || "#7E8582";
     const destination = bus.eventType === "depot"
@@ -179,9 +167,8 @@ export function busPopup(bus, featuredPost = null) {
                 target: "_blank",
                 rel: "noopener",
             }, ["Bot post about this journey ↗"]) : null,
-            locationUpdate(bus, "bt-recorded"),
-            bus.livery?.name ? el("div", { class: "bt-paint" }, [`Livery: ${bus.livery.name}`]) : null,
-            Number.isFinite(bus.bearing) ? el("div", { class: "bt-paint" }, [`Heading: ${Math.round(bus.bearing)}°`]) : null,
+            el("div", { class: "bt-place", title: bus.recordedAt || "",
+                "data-position-recorded": bus.recordedAt || "" }, [positionAge(bus)]),
             el("button", {
                 class: "bt-details",
                 onClick: () => window.openVehicleSidebar(
