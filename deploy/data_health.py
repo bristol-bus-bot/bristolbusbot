@@ -251,7 +251,7 @@ def livery_gap_reason(record: dict) -> str | None:
 
 
 def has_livery(record: dict) -> bool:
-    return livery_gap_reason(record) is None
+    return livery_gap_reason(record) in (None, "white")
 
 
 def missing_fleet_reason(operator: str, *, current: bool,
@@ -369,6 +369,9 @@ def build_report(*, output: Path, live_db: Path, audit_db: Path,
             matched[(operator, vehicle)] = record
 
     missing_livery_reasons: dict[str, list[str]] = defaultdict(list)
+    white_identities = set()
+    weekly_white = set()
+    weekly_variants = {}
     weekly_missing_livery: set[tuple[str, str]] = set()
     weekly_missing_descriptions: set[tuple[str, str]] = set()
     missing_blurbs: dict[str, list[str]] = {name: [] for name in description_keys}
@@ -377,7 +380,11 @@ def build_report(*, output: Path, live_db: Path, audit_db: Path,
         bus = (operator, registration(record.get("reg")) or code or vehicle)
         seen_this_week = (operator, vehicle) in weekly_observed
         reason = livery_gap_reason(record)
-        if reason:
+        if reason == "white":
+            white_identities.add((operator, vehicle))
+            if seen_this_week:
+                weekly_white.add(bus)
+        elif reason:
             missing_livery_reasons[reason].append(f"{operator}:{vehicle}")
             if seen_this_week:
                 weekly_missing_livery.add(bus)
@@ -389,6 +396,14 @@ def build_report(*, output: Path, live_db: Path, audit_db: Path,
                 missing_blurbs[name].append(fleet_identity)
                 if seen_this_week:
                     weekly_missing_descriptions.add(bus)
+                    kind = record.get("vehicle_type")
+                    entry = weekly_variants.setdefault(fleet_identity, {
+                        "model": kind.get("name") if isinstance(kind, dict) else None,
+                        "unique_code": len(index["owners"][code]) == 1
+                                       and len(index["codes"][(operator, code)]) == 1,
+                        "variants": set(),
+                    })
+                    entry["variants"].add(name)
     missing_livery = sorted(
         identity for values in missing_livery_reasons.values()
         for identity in values)
@@ -488,6 +503,14 @@ def build_report(*, output: Path, live_db: Path, audit_db: Path,
         "mode": "report_only",
         "status": "warning" if findings else "clean",
         "thresholds": dict(THRESHOLDS),
+        # Private PC comparison only. No description text or registrations.
+        "white_livery_identities": len(white_identities),
+        "weekly_white_liveries": len(weekly_white),
+        "weekly_description_gaps": {
+            "total": len(weekly_variants),
+            "items": {key: {**item, "variants": sorted(item["variants"])}
+                      for key, item in sorted(weekly_variants.items())[:1000]},
+        },
         "weekly_missing_details": {
             "distinct_buses": len(weekly_missing_fleet | weekly_missing_livery
                                   | weekly_missing_descriptions),
