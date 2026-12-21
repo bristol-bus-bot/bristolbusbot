@@ -46,7 +46,7 @@ def parse_time(value: object) -> datetime | None:
 
 
 def open_read_only(path: Path) -> sqlite3.Connection:
-    connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA busy_timeout=5000")
     return connection
@@ -196,6 +196,7 @@ def load_stop_coordinates(timetable: sqlite3.Connection) -> dict[str, tuple[floa
 def analyse_observations(rows: list[dict],
                          coordinates: dict[str, tuple[float, float]]) -> dict:
     extreme = []
+    early_finals = []
     origin_timing_points = []
     near_gate = []
     for row in rows:
@@ -209,7 +210,10 @@ def analyse_observations(rows: list[dict],
             item = observation_detail(row)
             item["observed_delay_s"] = delay
             item["direction"] = "late" if delay >= EXTREME_LATE_S else "early"
-            extreme.append(item)
+            if delay < 0 and row.get("is_final") == 1:
+                early_finals.append(item)
+            else:
+                extreme.append(item)
         distance = row.get("gps_distance_m")
         if distance is not None and distance >= GPS_NEAR_GATE_M:
             item = observation_detail(row)
@@ -317,6 +321,7 @@ def analyse_observations(rows: list[dict],
                  if row.get("gps_distance_m") is not None]
     return {
         "extreme_delays": bounded(extreme),
+        "excluded_early_finals": bounded(early_finals),
         "excluded_origin_timing_points": bounded(origin_timing_points),
         "backwards_stop_progress": bounded(backwards),
         "timetable_stop_transition_speeds": bounded(speeds),
@@ -360,10 +365,13 @@ def generate_report(audit_db: Path, timetable_db: Path, *,
         require_columns(audit, "poll_log", {
             "poll_at", "ok", "vehicles_total", "candidates", "matched",
             "obs_written", "dropped_insane", "stale"})
+        # Older audit databases cannot tell us whether this was the final stop.
+        columns = {row[1] for row in audit.execute("PRAGMA table_info(timepoint_observations)")}
+        final = "is_final" if "is_final" in columns else "NULL"
         observations = [dict(row) for row in audit.execute(
-            """SELECT service_date, operator, route, trip_id, stop_sequence,
+            f"""SELECT service_date, operator, route, trip_id, stop_sequence,
                       stop_code, scheduled_local, observed_delay_s,
-                      gps_distance_m, recorded_at, vehicle_ref, is_origin
+                      gps_distance_m, recorded_at, vehicle_ref, is_origin, {final} AS is_final
                  FROM timepoint_observations
                 WHERE service_date BETWEEN ? AND ?
                   AND datetime(recorded_at) >= datetime(?)

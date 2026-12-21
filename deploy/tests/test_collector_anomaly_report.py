@@ -236,3 +236,19 @@ def test_queries_use_indexed_range_scans_and_handle_post_midnight_london_dates(
     assert any("SEARCH poll_log" in step for step in poll_plan), poll_plan
     assert not any("SCAN poll_log" in step for step in poll_plan), poll_plan
 
+
+
+def test_early_final_arrivals_are_diagnostic_only(tmp_path):
+    audit_path, timetable_path, audit = databases(tmp_path)
+    for i, delay in enumerate((-600, 3600, -601, -602)):
+        add_observation(audit, minutes=10+i, trip=str(i), sequence=1,
+                        stop="A", delay=delay, vehicle=str(i))
+    audit.execute("ALTER TABLE timepoint_observations ADD COLUMN is_final INTEGER")
+    audit.execute("UPDATE timepoint_observations SET is_final=1 WHERE trip_id IN ('0','1')")
+    audit.execute("UPDATE timepoint_observations SET is_final=0 WHERE trip_id='2'")
+    audit.commit()
+    audit.close()
+    result = report.generate_report(audit_path, timetable_path, now=NOW)
+    detectors = result["detectors"]
+    assert detectors["excluded_early_finals"]["count"] == 1
+    assert {item["trip_id"] for item in detectors["extreme_delays"]["evidence"]} == {"1", "2", "3"}
