@@ -105,7 +105,7 @@ fi
 /usr/bin/python3 -m py_compile "$stage/timetable_delivery.py" "$stage/timetable_promote.py" \
     "$stage/timetable_service_profile.py" \
     "$stage/timetable_manifest.py" "$stage/timetable_editions.py" \
-    "$stage/run_recorded_job.py" "$stage/aggregate_health.py" "$stage/sample_resources.py" \
+    "$stage/run_recorded_job.py" "$stage/audit_operators.py" "$stage/aggregate_health.py" "$stage/sample_resources.py" \
     "$stage/data_health.py" "$stage/collector_anomaly_report.py" \
     "$stage/evidence_pack.py" "$stage/collector_research_export.py" \
     "$stage/audit_origin_backfill.py" "$stage/audit_final_backfill.py" \
@@ -148,6 +148,7 @@ for destination in \
     /usr/local/libexec/bbb-verify-collector-state \
     /usr/local/libexec/bbb-audit-rollup \
     /usr/local/libexec/bbb-run-recorded-job \
+    /usr/local/libexec/audit_operators.py \
     /usr/local/libexec/bbb-aggregate-health \
     /usr/local/libexec/bbb-sample-resources \
     /usr/local/libexec/bbb-data-health \
@@ -388,6 +389,7 @@ install -o root -g root -m 0755 "$stage/verify_release.py" /usr/local/libexec/bb
 install -o root -g root -m 0755 "$stage/verify_collector_state.py" /usr/local/libexec/bbb-verify-collector-state
 install -o root -g root -m 0755 "$stage/run_audit_rollup.sh" /usr/local/libexec/bbb-audit-rollup
 install -o root -g root -m 0755 "$stage/run_recorded_job.py" /usr/local/libexec/bbb-run-recorded-job
+install -o root -g root -m 0644 "$stage/audit_operators.py" /usr/local/libexec/audit_operators.py
 install -o root -g root -m 0755 "$stage/aggregate_health.py" /usr/local/libexec/bbb-aggregate-health
 install -o root -g root -m 0755 "$stage/sample_resources.py" /usr/local/libexec/bbb-sample-resources
 install -o root -g root -m 0755 "$stage/data_health.py" /usr/local/libexec/bbb-data-health

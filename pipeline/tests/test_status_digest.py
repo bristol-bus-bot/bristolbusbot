@@ -394,14 +394,15 @@ def quiet_state(snapshot):
 
 
 def test_a_quiet_day_is_short_and_has_no_fixed_text(monkeypatch, tmp_path):
+    monkeypatch.setattr(status_digest, "reports_line", lambda today: "Spot-checks logged yesterday: 0")
     monkeypatch.setattr(status_digest, "_current_release_fingerprints", lambda: {})
     snapshot = quiet_snapshot()
     message = status_digest.daily_message(snapshot, quiet_state(snapshot),
                                           date(2026, 11, 15), tmp_path)
     assert "Where the plan stands" not in message
     assert "Everything is working." in message
-    assert "*You need to do:* nothing." in message
-    assert "Timetable: current, last updated 13 Nov." in message
+    assert "*You need to do:*" not in message
+    assert "Timetable: current" not in message
     # Unchanged standing notes are left out.
     assert "missing source details" not in message
     assert "Odd readings" not in message
@@ -441,7 +442,7 @@ def test_a_rejected_timetable_says_what_happened_and_that_the_old_one_stays(
     assert "A proposed timetable update was rejected." in message
     assert "runs out of usable future service too soon" in message
     assert "current timetable stays live" in message
-    assert "*You need to do:* nothing." in message
+    assert "*You need to do:*" not in message
 
 
 def test_a_timetable_stuck_for_days_becomes_an_action(monkeypatch, tmp_path):
@@ -475,8 +476,7 @@ def test_standing_notes_appear_only_when_their_count_changes():
     assert status_digest.change_lines(snapshot, state) == []
     snapshot["collector_anomaly"]["detectors"]["extreme_delays"]["count"] = 14
     assert status_digest.change_lines(snapshot, state) == [
-        "Odd readings in the last 48 hours: 14 flags (very late or early 14), up from 9. "
-        "These need a person to check them."]
+        "Diagnostic flags over 48 hours changed from 9 to 14 since last Sunday."]
 
 
 def test_standing_notes_exclude_origins_and_ignore_old_comparisons():
@@ -492,34 +492,27 @@ def test_standing_notes_exclude_origins_and_ignore_old_comparisons():
         }},
     }
     previous = {"counts": {"missing_details": 99, "odd_readings": 300}}
-    assert status_digest.change_lines(snapshot, previous) == [
-        "Buses seen in the last 7 days without full details: 1 distinct bus "
-        "(livery unknown 1, missing descriptions 1). "
-        "The weekly fleet refresh can fill source gaps. New buses get descriptions automatically (up to 60 a month); older buses do not.",
-        "Odd readings in the last 48 hours: 12 flags (far from the stop 10, very late or early 2). "
-        "These need a person to check them.",
-    ]
+    assert status_digest.change_lines(snapshot, previous) == []
+    assert status_digest.standing_counts(snapshot) == {"missing_details": 1, "odd_readings": 12}
 
 
-def test_quiet_standing_notes_are_omitted_even_after_a_busier_day():
+def test_weekly_changes_include_improvements():
     snapshot = {"collector_anomaly": {"status": "ok", "detectors": {
         "excluded_origin_timing_points": {"count": 399},
     }}, "data_health": {"status": "clean", "weekly_missing_details": {"distinct_buses": 0}}}
     previous = {"standing_counts_version": status_digest.STANDING_COUNTS_VERSION,
                 "counts": {"missing_details": 1, "odd_readings": 9}}
     assert status_digest.standing_counts(snapshot) == {"missing_details": 0, "odd_readings": 0}
-    assert status_digest.change_lines(snapshot, previous) == []
+    assert len(status_digest.change_lines(snapshot, previous)) == 2
 
 
-def test_warnings_name_what_is_coming_up():
-    line = status_digest.overall_line({
-        "status": "warning",
-        "issues": ["credential:timetable-token-renewal-due"],
-        "issue_areas": {"credential:timetable-token-renewal-due":
-                        "the GitHub timetable token (renew within 30 days)"},
-    })
-    assert line.startswith(":large_yellow_circle: *Everything is working.* Coming up soon:")
-    assert "GitHub timetable token" in line
+def test_warning_identifies_the_check_without_promising_success(tmp_path):
+    snapshot = quiet_snapshot()
+    key = "credential:timetable-token-renewal-due"
+    snapshot.update(status="warning", issues=[key], issue_areas={key: "the GitHub timetable token"})
+    message = status_digest.daily_message(snapshot, quiet_state(snapshot), date(2026, 11, 15), tmp_path)
+    assert "Everything is working" not in message
+    assert "GitHub timetable token" in message
 
 
 def test_health_notes_appear_under_today():
@@ -702,7 +695,7 @@ def test_spot_check_count_uses_local_midnight_and_skips_deleted(tmp_path, monkey
     path = tmp_path / "reports.db"
     monkeypatch.setattr(status_digest, "REPORTS_DB", path)
     today = date(2026, 7, 2)
-    assert status_digest.reports_line(today).endswith(": 0")
+    assert status_digest.reports_line(today).endswith(": unavailable")
     conn = sqlite3.connect(path)
     conn.execute("CREATE TABLE reports(received_at TEXT, deleted_at TEXT)")
     conn.executemany("INSERT INTO reports VALUES (?,?)", [
@@ -712,3 +705,50 @@ def test_spot_check_count_uses_local_midnight_and_skips_deleted(tmp_path, monkey
     conn.commit()
     conn.close()
     assert status_digest.reports_line(today) == "Spot-checks logged yesterday: 1"
+
+def test_expiry_once_and_weekly_comparison_only_on_sunday(monkeypatch, tmp_path):
+    monkeypatch.setattr(status_digest, "reports_line", lambda today: "Spot-checks logged yesterday: 0")
+    snapshot = quiet_snapshot()
+    snapshot.update(notes=["Expired correction"], expiry_notes=["Expired correction"])
+    state = quiet_state(snapshot)
+    state["sunday"] = {**state, "date": "2026-11-08"}
+    snapshot["collector_anomaly"]["detectors"]["extreme_delays"]["count"] = 14
+    sunday = status_digest.daily_message(snapshot, state, date(2026, 11, 15), tmp_path)
+    assert "Expired correction" in sunday and "from 9 to 14" in sunday
+    state["expiry_notes"] = snapshot["expiry_notes"]
+    monday = status_digest.daily_message(snapshot, state, date(2026, 11, 16), tmp_path)
+    for noise in ("Expired correction", "from 9 to 14", "Spot-checks", "need a person"):
+        assert noise not in monday
+
+
+def test_mixed_failure_and_ferries_do_not_get_an_all_clear(tmp_path):
+    snapshot = quiet_snapshot()
+    snapshot.update(status="error", issues=["endpoint:site", "timetable:operator-missing"],
+                    issue_areas={"endpoint:site": "the website"},
+                    operator_impact="Ferry departures may be incomplete.")
+    snapshot["timetable_automation"]["status"] = "failed"
+    text = status_digest.daily_message(snapshot, quiet_state(snapshot), date(2026, 11, 15), tmp_path)
+    assert "Check the website" in text and "Ferry departures" in text
+    assert "Everything is working" not in text and "nothing." not in text
+
+
+def test_daily_retry_never_repeats_successful_phone_or_saves_before_slack(monkeypatch, tmp_path):
+    state = tmp_path / "sent"
+    health = tmp_path / "health"
+    health.write_text(json.dumps(quiet_snapshot()))
+    monkeypatch.setattr(status_digest, "DAILY_STATE", state)
+    monkeypatch.setattr(status_digest, "AGGREGATE_HEALTH", health)
+    monkeypatch.setattr(status_digest, "posting_interval_minutes", lambda: None)
+    phone, slack = [], []
+    monkeypatch.setattr(status_digest, "_post_phone", lambda *args: phone.append(args) or True)
+
+    def send(message):
+        assert not state.exists()
+        slack.append(message)
+        return len(slack) == 2
+
+    monkeypatch.setattr(status_digest, "_post", send)
+    status_digest.main()
+    assert len(phone) == 1 and len(slack) == 2 and state.exists()
+    assert "health check time is unavailable" in slack[0]
+    assert "Everything is working" not in slack[0]

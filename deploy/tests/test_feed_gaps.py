@@ -56,6 +56,7 @@ def test_count_failed_downloads_separately_and_remember_after_recovery():
     assert len(recovered["download_failures"]) == 1
     positions, downloads = health.feed_gap_notes(recovered)
     assert "48 down to 4" in positions
+    assert "Fresh positions returned" in positions
     assert "16 failed polls" in downloads
     assert not detect([NORMAL] * 6 + [FAILED] * 16)["position_losses"]
 

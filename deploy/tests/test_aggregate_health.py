@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from deploy import aggregate_health
 
 
-def test_editorial_reviews_count_overdue_facts_and_occasions(tmp_path):
+def test_editorial_reviews_count_overdue_facts_only(tmp_path):
     path = tmp_path / "editorial-context.json"
     today = date(2026, 11, 20)
     assert aggregate_health.editorial_reviews(today, path) == {}
@@ -19,7 +19,7 @@ def test_editorial_reviews_count_overdue_facts_and_occasions(tmp_path):
         "news": [{"review_due": "2026-01-01"}],
     }), encoding="utf-8")
     assert aggregate_health.editorial_reviews(today, path) == {
-        "count": 2, "oldest_due": "2026-10-15",
+        "count": 1, "oldest_due": "2026-10-15",
     }
     assert aggregate_health.editorial_reviews(date(2026, 10, 15), path) == {
         "count": 0, "oldest_due": None,
@@ -606,7 +606,7 @@ def test_incident_notifies_once_and_recovery_notifies_once(tmp_path, monkeypatch
         aggregate_health, "social_curation_check",
         lambda: ({"status": "not_configured", "mode": "shadow"}, []))
     monkeypatch.setattr(aggregate_health, "http_ok", lambda _url: True)
-    def notify(message):
+    def notify(message, **kwargs):
         messages.append(message)
         return True
 
@@ -658,7 +658,7 @@ def test_incident_notifies_once_and_recovery_notifies_once(tmp_path, monkeypatch
     assert aggregate_health.main() == 0
     assert len(messages) == 3
     assert "from 48 to 4" in messages[-1]
-    assert not aggregate_health.needs_tom(messages[-1])
+    assert not asks_for_action(messages[-1])
     samples.append((1, 47, 332))
     assert aggregate_health.main() == 0
     snapshot = json.loads((state / "health.json").read_text(encoding="utf-8"))
@@ -983,7 +983,7 @@ def test_timetable_recovery_notifies_plainly_only_once(tmp_path, monkeypatch):
         lambda: ({"status": "not_configured", "mode": "shadow"}, []))
     monkeypatch.setattr(aggregate_health, "http_ok", lambda _url: True)
 
-    def notify(message):
+    def notify(message, **kwargs):
         messages.append(message)
         return True
 
@@ -1318,7 +1318,7 @@ def test_timetable_notification_state_advances_only_after_successful_send(
         lambda: ({"status": "not_configured", "mode": "shadow"}, []))
     monkeypatch.setattr(aggregate_health, "http_ok", lambda _url: True)
 
-    def notify(message):
+    def notify(message, **kwargs):
         messages.append(message)
         return next(sends)
 
@@ -1397,7 +1397,7 @@ def _timetable_health_harness(tmp_path, monkeypatch, automation, incidents,
                         lambda: ({"status": "not_configured", "mode": "shadow"}, []))
     monkeypatch.setattr(aggregate_health, "http_ok", lambda _url: True)
     monkeypatch.setattr(aggregate_health, "notify",
-                        lambda message: messages.append(message) or True)
+                        lambda message, **kwargs: messages.append(message) or True)
     monkeypatch.setattr(aggregate_health.subprocess, "run",
                         lambda *args, **kwargs: SimpleNamespace(returncode=0))
     monkeypatch.setattr(aggregate_health.shutil, "disk_usage",
@@ -1546,14 +1546,23 @@ def test_streak_starts_after_the_latest_routine_skip_not_the_last_full_success(
 
 
 
-def test_only_alerts_that_need_tom_buzz_his_phone():
-    assert aggregate_health.needs_tom(":rotating_light: *Bristol Bus Bot needs attention*")
-    assert aggregate_health.needs_tom(
-        "*Timetable updates have been failing for 3 days.* *You need to do:* Ask Claude to investigate")
-    assert not aggregate_health.needs_tom(
-        ":warning: *A new timetable was rejected safely*\n*You need to do:* Nothing now.")
-    assert not aggregate_health.needs_tom(
-        "*You need to do:* Nothing today. If this repeats tomorrow, ask Claude")
+def asks_for_action(text: str) -> bool:
+    """Something is broken, or the message asks Tom to act. "Rejected safely,
+    nothing to do" alerts stay in Slack and the digest and don't buzz."""
+    import re
+    if ":rotating_light:" in text:
+        return True
+    action = re.search(r"\*You need to do:\*\s*(.*)", text)
+    return bool(action) and not action.group(1).lower().startswith("nothing")
+
+
+def test_timetable_routing_uses_the_outcome_and_duration():
+    route = aggregate_health.timetable_phone
+    safe = {"failure_code": "candidate_operator_collapse"}
+    assert route("promotion", safe, 0) is None
+    assert route("promotion", safe, aggregate_health.TIMETABLE_ESCALATE_DAYS) == "urgent"
+    assert route("shadow", {"failure_code": "candidate_duplicate_journeys"}, 0) == "urgent"
+    assert route("promotion", {**safe, "outcome": "rollback_failed"}, 0) == "urgent"
 
 
 def test_phone_alerts_never_carry_the_details():
@@ -1573,9 +1582,10 @@ def test_phone_alerts_never_carry_the_details():
                             lambda request, timeout: sent.append(json.loads(request.data)) or Response())
         monkeypatch.setattr(aggregate_health.PHONE_TOPIC.__class__, "read_text",
                             lambda self, encoding=None: "https://ntfy.sh/busbot-alerts-abcdefghijkl\n")  # scan-secrets: allow (dummy)
-        aggregate_health.notify_phone(
-            ":rotating_light: *Bristol Bus Bot needs attention*\nGitHub build: <https://github.com/x|run 1>",
-            urgent=True)
+        aggregate_health.notify_phone(urgent=True)
+        aggregate_health.notify_phone(urgent=False)
+        assert sent[1]["title"] == "Bus bot: back to normal"
+        assert sent[1]["message"] == "Details are in Slack."
     finally:
         monkeypatch.undo()
     assert sent[0]["title"] == "Bus bot needs your attention"
@@ -1606,7 +1616,7 @@ def test_notify_sends_urgent_alerts_to_slack_and_the_phone(tmp_path, monkeypatch
         return Response()
 
     monkeypatch.setattr(aggregate_health.urllib.request, "urlopen", urlopen)
-    assert aggregate_health.notify(":rotating_light: *Bristol Bus Bot needs attention*\nProblem area: the site.")
+    assert aggregate_health.notify(":rotating_light: *Bristol Bus Bot needs attention*\nProblem area: the site.", phone="urgent")
     assert [url for url, _ in sent] == [FAKE_HOOK, "https://ntfy.sh/"]
     push = sent[1][1]
     assert push["topic"] == "busbot-alerts-abcdefghijkl" and push["priority"] == 4
@@ -1617,13 +1627,13 @@ def test_notify_sends_urgent_alerts_to_slack_and_the_phone(tmp_path, monkeypatch
     assert [url for url, _ in sent] == [FAKE_HOOK]
 
     sent.clear()
-    aggregate_health.notify(":white_check_mark: *Timetable update recovered*\nAll good.")
+    aggregate_health.notify(":white_check_mark: *Timetable update recovered*\nAll good.", phone="recovery")
     assert sent[1][1]["priority"] == 2
 
     # A topic that isn't on ntfy.sh is never used.
     topic.write_text("https://example.com/busbot-alerts-abcdefghijkl\n")
     sent.clear()
-    aggregate_health.notify(":rotating_light: *Bristol Bus Bot needs attention*")
+    aggregate_health.notify(":rotating_light: *Bristol Bus Bot needs attention*", phone="urgent")
     assert [url for url, _ in sent] == [FAKE_HOOK]
 
 
@@ -1673,7 +1683,7 @@ def test_a_lapsed_source_correction_is_a_note_not_an_alert(tmp_path):
     [note] = aggregate_health.timetable_notes(expired, [])
     assert "2026-12-01" in note and "BSD-1342" in note and "lapsed on 2026-12-02" in note
     assert "nothing needs doing" in note
-    assert not aggregate_health.needs_tom(note)
+    assert not asks_for_action(note)
 
 
 def test_a_missing_or_unreadable_corrections_file_raises_nothing(tmp_path):
@@ -1695,7 +1705,7 @@ def test_an_ended_coverage_allowance_is_a_note_not_an_alert(tmp_path):
     expired = aggregate_health.expired_coverage_allowances(_date(2027, 1, 11), path)
     [note] = aggregate_health.timetable_notes([], expired)
     assert "FBRI" in note and "2026-12-27" in note and "ended on 2027-01-10" in note
-    assert not aggregate_health.needs_tom(note)
+    assert not asks_for_action(note)
 
 
 def _write_live_summary(path, calendar_starts):
@@ -1735,7 +1745,7 @@ def test_the_still_needed_alert_fires_only_while_first_has_no_later_edition(tmp_
 
     message = aggregate_health.allowance_still_needed_message([entry])
     assert "FBRI" in message and "planning #129" in message and "2027-01-10" in message
-    assert aggregate_health.needs_tom(message)
+    assert asks_for_action(message)
     assert "timetable:allowance-still-needed" in aggregate_health.WARNING_ISSUES
     assert aggregate_health.plain_issue_area("timetable:allowance-still-needed") \
         .startswith("a temporary timetable allowance")
@@ -1775,7 +1785,7 @@ def test_a_missing_punctuality_target_is_a_weekly_note(tmp_path):
         "last_published_target_financial_year": "2026-27"}), encoding="utf-8")
     [note] = aggregate_health.unpublished_target_note(_date(2027, 4, 5), published)  # Monday
     assert "2027-28" in note and "87%" in note and "2026-27" in note
-    assert not aggregate_health.needs_tom(note)
+    assert not asks_for_action(note)
     assert aggregate_health.unpublished_target_note(_date(2027, 4, 6), published) == []
     published.write_text(_json.dumps({"current_target_status": "published",
                                       "current_target_pct": 87}), encoding="utf-8")
@@ -2321,3 +2331,27 @@ def test_editorial_fetch_with_no_good_run_for_hours_still_alerts(
     _, issues = aggregate_health.editorial_refresh_check()
 
     assert issues == ["job:editorial-fetch"]
+
+def test_retry_only_the_destination_that_failed(monkeypatch, capsys):
+    slack, phone = [], []
+    monkeypatch.setattr(aggregate_health, "_notify_slack", lambda text: slack.append(text) or True)
+    monkeypatch.setattr(aggregate_health, "notify_phone",
+                        lambda urgent: phone.append(urgent) or False)
+    assert aggregate_health.notify("private details", phone="urgent")
+    assert slack == ["private details"]
+    assert phone == [True, True]
+    assert json.loads(capsys.readouterr().out) == {"slack_sent": True, "phone_sent": False}
+    monkeypatch.setattr(aggregate_health, "_notify_slack", lambda text: slack.append(text) or False)
+    monkeypatch.setattr(aggregate_health, "notify_phone", lambda urgent: phone.append(urgent) or True)
+    assert aggregate_health.notify("different wording", phone="recovery")
+    assert slack[1:] == ["different wording"] * 2
+    assert phone[2:] == [False]
+
+
+def test_ferry_warning_uses_the_registry_without_claiming_a_bus_audit_gap():
+    text = aggregate_health.missing_operator_message([{"operator": "BFBC"}, {"operator": "NSEV"}])
+    assert "Bristol Ferry Boat Company" in text and "Number Seven Boat Trips" in text
+    assert "outside the public performance report" in text
+    assert "publisher stopped" not in text
+    mixed = aggregate_health.operator_impact([{"operator": "BFBC"}, {"operator": "FBRI"}])
+    assert "may be incomplete" in mixed and "First Bristol" in mixed
