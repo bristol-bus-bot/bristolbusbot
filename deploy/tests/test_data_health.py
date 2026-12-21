@@ -330,3 +330,33 @@ def test_load_observed_uses_yyyymmdd_service_date_cutoff(tmp_path):
     observed = data_health.load_observed(live, audit, days=14)
 
     assert observed == {("FBRI", "FBRI-RECENT"), ("FBRI", "FBRI-BOUNDARY")}
+
+
+def test_weekly_report_separates_white_and_lists_only_missing_variants(tmp_path):
+    bus = vehicle(100)
+    bus["livery"] = {"left": "#fff", "right": "white"}
+    inputs = paths(tmp_path, [bus])
+    write_json(inputs["description_paths"]["waiting"], {})
+    report = data_health.build_report(**inputs)
+    assert report["summary"]["current_missing_livery"] == 0
+    assert report["weekly_missing_details"]["missing_livery"] == 0
+    assert report["weekly_white_liveries"] == 1
+    assert report["weekly_description_gaps"] == {
+        "total": 1, "items": {"FBRI:100": {
+            "model": "Test Bus", "unique_code": True, "variants": ["waiting"]}}}
+
+
+def test_pc_comparison_flags_conflicts_and_shared_codes(tmp_path):
+    from scripts.compare_descriptions import FILES, compare
+
+    for folder in ("site", "pipeline"):
+        (tmp_path / folder).mkdir()
+        for name in FILES.values():
+            write_json(tmp_path / folder / f"{name}-descriptions.json", {"100": folder})
+    item = {"unique_code": True, "model": "Bus", "variants": ["depot"]}
+    report = {"weekly_description_gaps": {"total": 3, "items": {
+        "AB:100": item, "CD:100": {**item, "unique_code": False}}}}
+    result = compare(report, tmp_path)
+    assert result["omitted"] == 1
+    assert [r["status"] for r in result["rows"]] == [
+        "conflicting text", "check vehicle identity"]
