@@ -721,6 +721,7 @@ def test_layout_payload_renders_all_private_identity_tokens(tmp_path):
         path.read_text(encoding="utf-8")
         for path in extract.rglob("*") if path.is_file()
     )
+    assert (extract / "audit_operators.py").read_bytes() == (push.REPO / "pipeline/audit_operators.py").read_bytes()
     assert "@BBB_" not in combined
     assert "User=rickdagless" in combined
     assert "/srv/darkplace/bristolbusbot/current/site" in combined

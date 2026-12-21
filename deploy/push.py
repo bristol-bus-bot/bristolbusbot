@@ -1172,6 +1172,7 @@ def install_payload(workspace: Path, settings: DeploySettings) -> Path:
               root / "editorial-context.json")
     copy_file(REPO / "pipeline/model-context.json",
               root / "model-context.json")
+    copy_file(REPO / "pipeline/audit_operators.py", root / "audit_operators.py")
     copy_file(REPO / "pipeline/timetable_manifest.py", root / "timetable_manifest.py")
     copy_file(REPO / "pipeline/timetable_editions.py", root / "timetable_editions.py")
     copy_file(REPO / "pipeline/update_fleet_data.py", root / "update_fleet_data.py")

@@ -45,7 +45,7 @@ EDITORIAL_CONTEXT = Path(os.getenv(
 
 def _post(text: str) -> bool:
     if not WEBHOOK_CONF.exists():
-        print("no webhook config; printing instead:\n" + text)
+        print("no Slack webhook configured")
         return False
     url = WEBHOOK_CONF.read_text().strip().splitlines()[0].strip()
     req = urllib.request.Request(
@@ -92,13 +92,13 @@ def _post_phone(title: str, message: str, priority: int) -> bool:
     try:
         urllib.request.urlopen(request, timeout=15).read()
         return True
-    except OSError:
+    except (OSError, ValueError):
         return False
 
 
 def collector_lines() -> list[str]:
     try:
-        conn = sqlite3.connect(f"file:{LIVE_DB}?mode=ro", uri=True)
+        conn = sqlite3.connect(LIVE_DB.resolve().as_uri() + "?mode=ro", uri=True)
         conn.row_factory = sqlite3.Row
         cutoff = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
         total = conn.execute(
@@ -132,7 +132,7 @@ def bot_line() -> str:
         if not BOT_DB.exists():
             return "*bot*  durable delivery database not found"
         today = datetime.now().strftime("%Y-%m-%d")
-        conn = sqlite3.connect(f"file:{BOT_DB}?mode=ro", uri=True)
+        conn = sqlite3.connect(BOT_DB.resolve().as_uri() + "?mode=ro", uri=True)
         try:
             real = conn.execute(
                 "SELECT COUNT(*) FROM engagement_analytics "
@@ -447,37 +447,15 @@ def progress_lines(snapshot: dict, previous_state: dict,
     previous = _dict(previous_state.get("fingerprints"))
     current = _progress_fingerprints(snapshot)
     if not previous:
-        if today <= date(2026, 8, 20):
-            return "Finished over the last few days", [
-                "The core move away from the Windows PC is complete: timetable, "
-                "fleet, stop-area and description work now runs on the Pi.",
-                "Fleet details and stop areas now refresh automatically and keep "
-                "the previous safe version if a new source looks wrong.",
-                "Missing bus descriptions can be generated on the Pi, but they "
-                "stay private until you approve them.",
-                "The Instagram-card Slack workflow and the nightly checker for "
-                "odd delay or matching readings are live.",
-            ]
-        return "Since the previous update", [
-            "This is the first plain-English daily summary; no earlier summary "
-            "state was available for comparison.",
-        ]
+        return "Since yesterday", []
 
     lines: list[str] = []
     if _changed(current, previous, "timetable"):
         lines.append("A new timetable passed its safety checks and went live.")
-    if _changed(current, previous, "fleet"):
-        lines.append("The weekly fleet and livery source refresh completed safely.")
-    if _changed(current, previous, "localities"):
-        lines.append("The stop-area information was checked and is up to date.")
-    if _changed(current, previous, "descriptions"):
-        lines.append("The Pi checked for missing bus descriptions.")
     if _changed(current, previous, "audit_publish"):
         lines.append("Yesterday's public performance report published successfully.")
     if _changed(current, previous, "releases"):
         lines.append("A software update was installed and the live checks passed.")
-    if not lines:
-        lines.append("No software or data change was needed; the automatic checks ran normally.")
     return "Since yesterday", lines
 
 
@@ -504,7 +482,7 @@ def _days_since(value: object, today: date) -> int | None:
     return max(0, (today - moment).days)
 
 
-STANDING_COUNTS_VERSION = 2
+STANDING_COUNTS_VERSION = 3
 
 
 def weekly_missing_details(snapshot: dict) -> dict:
@@ -608,18 +586,15 @@ def overall_line(snapshot: dict, found: list[str] | None = None) -> str:
     issues = issues if isinstance(issues, list) else []
     if found:
         return ":warning: *Something needs looking at.*"
-    timetable = _dict(snapshot.get("timetable_automation"))
-    if timetable.get("status") == "failed":
-        return (":white_check_mark: *Everything is working.* A proposed timetable "
-                "update was rejected safely; the current one stays live.")
-    if snapshot.get("status") == "ok" and not issues:
-        return ":white_check_mark: *Everything is working.*"
-    areas = _dict(snapshot.get("issue_areas"))
-    named = sorted({str(areas.get(issue) or "an automatic check") for issue in issues})
-    if snapshot.get("status") == "warning":
-        return (":large_yellow_circle: *Everything is working.* Coming up soon: "
-                + ", ".join(named) + ".")
-    return ":warning: *Something needs looking at:* " + ", ".join(named) + "."
+    if snapshot.get("status") == "warning" or _dict(
+            snapshot.get("blurb_generation")).get("status") == "pending_review":
+        return ":large_yellow_circle: *Service update*"
+    if issues == ["job:timetable-automation"] and _dict(
+            snapshot.get("timetable_automation")).get("status") == "failed":
+        return ":large_yellow_circle: *Timetable update delayed*"
+    if snapshot.get("status") != "ok" or issues:
+        return ":warning: *Something needs looking at.*"
+    return ":white_check_mark: *Everything is working.*"
 
 
 def timetable_today_line(snapshot: dict, today: date) -> str | None:
@@ -709,37 +684,19 @@ def daily_export_lines(snapshot: dict, today: date) -> list[str]:
 
 
 def change_lines(snapshot: dict, previous_state: dict) -> list[str]:
-    """Standing notes only when their count changed since yesterday."""
+    """Compare Sunday snapshots only. Each anomaly count covers 48 hours."""
     before = (_dict(previous_state.get("counts"))
               if previous_state.get("standing_counts_version") == STANDING_COUNTS_VERSION
               else {})
-    now = standing_counts(snapshot)
-    missing = weekly_missing_details(snapshot)
-    odd = odd_reading_counts(snapshot) or {}
-    notes = (
-        ("missing_details", "Buses seen in the last 7 days without full details",
-         ("distinct bus", "distinct buses"), {
-             "no fleet record": _count(missing.get("missing_fleet")),
-             "livery unknown": _count(missing.get("missing_livery")),
-             "missing descriptions": _count(missing.get("missing_descriptions")),
-         }, "The weekly fleet refresh can fill source gaps. New buses get descriptions automatically (up to 60 a month); older buses do not."),
-        ("odd_readings", "Odd readings in the last 48 hours", ("flag", "flags"), odd,
-         "These need a person to check them."),
-    )
-    lines = []
-    for key, label, units, kinds, action in notes:
-        current, earlier = now.get(key), before.get(key)
-        if not current or current == earlier:
+    result = []
+    for key, value in standing_counts(snapshot).items():
+        earlier = before.get(key)
+        if not isinstance(earlier, int) or value is None or value == earlier:
             continue
-        breakdown = ", ".join(f"{name} {count:,}" for name, count in
-                              sorted(kinds.items(), key=lambda item: -item[1]) if count)
-        change = ""
-        if isinstance(earlier, int):
-            direction = "up" if current > earlier else "down"
-            change = f", {direction} from {earlier:,}"
-        unit = units[0] if current == 1 else units[1]
-        lines.append(f"{label}: {current:,} {unit} ({breakdown}){change}. {action}")
-    return lines
+        label = ("Buses with incomplete details over seven days" if key == "missing_details"
+                 else "Diagnostic flags over 48 hours")
+        result.append(f"{label} changed from {earlier:,} to {value:,} since last Sunday.")
+    return result
 
 
 def timetable_failing_days(snapshot: dict, today: date | None = None) -> int | None:
@@ -850,14 +807,14 @@ def published_description_lines(today: date | None = None,
 
 def action_line(snapshot: dict, found: list[str]) -> str:
     if found:
-        return "*You need to do:* Ask Claude to look at the problem above; automatic retries have not fixed it."
+        return "*You need to do:* Ask Claude to look at the problem above."
     blurbs = _dict(snapshot.get("blurb_generation"))
     if blurbs.get("status") == "pending_review":
         buses = int(_dict(blurbs.get("pending_review")).get("buses", 0) or 0)
         noun = "bus" if buses == 1 else "buses"
         return (f"*You need to do:* Review descriptions for {buses} {noun} when "
                 "convenient. Nothing will publish by itself.")
-    return "*You need to do:* nothing."
+    return ""
 
 
 # The bot's posting interval, measured from its own recent posts (#163). The
@@ -871,7 +828,7 @@ def posting_interval_minutes(now: datetime | None = None) -> int | None:
     try:
         if not BOT_DB.exists():
             return None
-        conn = sqlite3.connect(f"file:{BOT_DB}?mode=ro", uri=True)
+        conn = sqlite3.connect(BOT_DB.resolve().as_uri() + "?mode=ro", uri=True)
         try:
             rows = conn.execute(
                 "SELECT timestamp FROM engagement_analytics "
@@ -924,7 +881,7 @@ def reports_line(today: date) -> str:
               for day in (today - timedelta(days=1), today)]
     try:
         if not REPORTS_DB.exists():
-            return label + "0"
+            return label + "unavailable"
         with closing(sqlite3.connect(REPORTS_DB.as_uri() + "?mode=ro", uri=True, timeout=1)) as conn:
             count = conn.execute(
                 "SELECT count(*) FROM reports WHERE deleted_at IS NULL "
@@ -947,35 +904,85 @@ def daily_message(snapshot: dict, previous_state: dict | None = None,
         since = datetime.fromisoformat(str(previous_state.get("sent_at")))
     except (TypeError, ValueError):
         since = None
+    expiry = set(snapshot.get("expiry_notes") or [])
+    seen = set(previous_state.get("expiry_notes") or [])
     notes = [str(note) for note in snapshot.get("notes") or []
-             if isinstance(snapshot.get("notes"), list)]
+             if note not in expiry or note not in seen]
+    issues = snapshot.get("issues") or []
+    areas = _dict(snapshot.get("issue_areas"))
+    warning = []
+    for issue in issues:
+        if issue == "job:timetable-automation" and _dict(
+                snapshot.get("timetable_automation")).get("status") == "failed":
+            continue
+        area = areas.get(issue) or "an automatic check"
+        if issue == "timetable:operator-missing":
+            warning.append(snapshot.get("operator_impact") or "Check missing timetable services.")
+        elif issue == "feed:positions":
+            warning.append("Fresh local bus positions have dropped. The latest check still shows a gap.")
+        elif snapshot.get("status") == "warning":
+            warning.append(f"Check {area}.")
+        elif not (issue.startswith("job:") and snapshot.get("failures")):
+            found.append(f"Check {area}.")
+    if snapshot.get("status") in {"warning", "error"} and not issues and not found:
+        found.append("The health check did not identify which service is affected.")
+    if snapshot.get("status") not in {"ok", "warning", "error"}:
+        found.append("The latest health status is unavailable.")
+    if _dict(snapshot.get("data_health")).get("status") in {"stale", "unavailable"}:
+        found.append("The fleet data check did not produce a current report.")
+    if "generated_at" in snapshot:
+        try:
+            at = datetime.fromisoformat(snapshot["generated_at"].replace("Z", "+00:00"))
+            if datetime.now(timezone.utc) - at > timedelta(minutes=45):
+                found.append("The health check is over 45 minutes old.")
+        except (ValueError, TypeError, AttributeError):
+            found.append("The health check time is unavailable.")
     timetable_note = timetable_today_line(snapshot, today)
     reviews = _dict(snapshot.get("editorial_reviews"))
     overdue_count = _count(reviews.get("count"))
     oldest_due = _day(reviews.get("oldest_due"))
     if any(line.startswith("Timetable updates have been rejected") for line in found):
         timetable_note = None    # already said under the problem
+    weekly = _dict(previous_state.get("sunday"))
+    comparisons = (change_lines(snapshot, weekly) if today.weekday() == 6 and
+                   weekly.get("date") == (today - timedelta(days=7)).isoformat() else [])
+    report = reports_line(today)
+    exports = daily_export_lines(snapshot, today)
+    parts = _dict(_dict(snapshot.get("daily_export")).get("parts"))
+    if exports and (any(not _dict(part).get("ok") for part in parts.values())
+                    or exports[0].startswith("Data export for the PC: no run")):
+        found.extend(exports)
+        exports = []
+    elif not any(_count(_dict(part).get("days_left")) for part in parts.values()):
+        exports = []
     today_items = [
-        *([timetable_note] if timetable_note else []),
-        *change_lines(snapshot, previous_state),
+        *warning,
+        *([timetable_note] if timetable_note and not timetable_note.startswith(
+            "Timetable: current, last updated") else []),
         *timetable_size_lines(snapshot, previous_state, today),
-        *daily_export_lines(snapshot, today),
-        *notes,
+        *exports, *notes,
         *published_description_lines(today, history, since),
         *moving_occasion_lines(today),
         *fact_check_lines(today),
         *posting_interval_lines(posting_minutes, previous_state),
         *([f"Facts due a check: {overdue_count} (oldest due {oldest_due})"]
           if overdue_count > 0 and oldest_due else []),
-        reports_line(today),
+        *([report] if not report.endswith(": 0") else []),
     ]
-    lines = [":bus: *Bristol Bus Bot - daily update*", "", overall_line(snapshot, found)]
+    headline = overall_line(snapshot, found)
+    if not found and (overdue_count or report.endswith(": unavailable")):
+        headline = ":large_yellow_circle: *Service update*"
+    lines = [f":bus: *Bristol Bus Bot - {today:%A} {today.day} {today:%B}*",
+             headline]
     if found:
-        lines += ["", *(f"- {line}" for line in found)]
-    lines += ["", f"*{heading}*", *(f"- {line}" for line in progress)]
-    if today_items:
-        lines += ["", "*Today*", *(f"- {line}" for line in today_items)]
-    lines += ["", action_line(snapshot, found)]
+        lines += [f"- {line}" for line in found]
+    for title, items in (("Today", today_items), (heading, progress),
+                         ("Weekly comparison", comparisons)):
+        if items:
+            lines += ["", f"*{title}*", *(f"- {line}" for line in items)]
+    action = action_line(snapshot, found)
+    if action:
+        lines += ["", action]
     return "\n".join(lines)
 
 
@@ -999,6 +1006,12 @@ def _write_state(snapshot: dict, previous: dict | None = None,
         "counts": standing_counts(snapshot),
         "timetable_bytes": _size_history(snapshot, previous),
     }
+    payload["expiry_notes"] = snapshot.get("expiry_notes") or []
+    today = datetime.now(timezone.utc).date()
+    payload["sunday"] = ({"date": today.isoformat(),
+                          "standing_counts_version": STANDING_COUNTS_VERSION,
+                          "counts": standing_counts(snapshot)}
+                         if today.weekday() == 6 else previous.get("sunday"))
     minutes = posting_minutes or previous.get("posting_interval_minutes")
     if isinstance(minutes, int) and minutes > 0:
         payload["posting_interval_minutes"] = minutes
@@ -1010,18 +1023,32 @@ def _write_state(snapshot: dict, previous: dict | None = None,
 
 
 def main() -> None:
-    snapshot = _read_json(AGGREGATE_HEALTH)
+    try:
+        snapshot = _read_json(AGGREGATE_HEALTH)
+    except (OSError, ValueError):
+        snapshot = {"status": "error", "failures": ["The health report could not be read."]}
+    snapshot.setdefault("generated_at", None)
     try:
         previous = _read_json(DAILY_STATE)
     except (OSError, json.JSONDecodeError, ValueError):
         previous = {}
     posting_minutes = posting_interval_minutes()
     message = daily_message(snapshot, previous, posting_minutes=posting_minutes)
-    if _post_phone(*phone_summary(snapshot)):
-        print("daily phone summary sent")
-    if _post(message):
-        _write_state(snapshot, previous, posting_minutes)
-        print("daily update posted")
+    phone_payload = phone_summary(snapshot)
+    phone_ok = _post_phone(*phone_payload) or _post_phone(*phone_payload)
+    print("daily phone summary sent" if phone_ok else "daily phone summary failed")
+    if not phone_ok:
+        message += "\n\n:warning: The phone service did not confirm this morning's notification."
+    for _ in range(2):
+        try:
+            sent = _post(message)
+        except (OSError, ValueError, IndexError):
+            continue
+        if sent:
+            _write_state(snapshot, previous, posting_minutes)
+            print("daily update posted")
+            return
+    raise SystemExit("Daily Slack delivery failed")
 
 
 if __name__ == "__main__":

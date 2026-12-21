@@ -232,6 +232,8 @@ def feed_gaps(rows, now: datetime) -> dict:
             if loss is not None:
                 loss.update(end=at.isoformat(), local=local)
         else:
+            if loss is not None and local * 2 >= loss["before"]:
+                loss["recovered_at"] = at.isoformat()
             if low_since is not None:
                 recent.clear()
             baseline = low_since = loss = None
@@ -274,13 +276,17 @@ def feed_gap_notes(gaps: dict) -> list[str]:
         end = datetime.fromisoformat(last["end"]).astimezone(BRISTOL_TZ)
         detail = (f"{last['before']} down to {last['local']}" if key == "position_losses"
                   else f"{last['count']} failed polls")
+        recovery = ""
+        if last.get("recovered_at"):
+            when = datetime.fromisoformat(last["recovered_at"]).astimezone(BRISTOL_TZ)
+            recovery = f" Fresh positions returned at {when:%H:%M} UK time."
         notes.append(f"{label} in the last 24 hours: {len(runs)}. "
-                     f"Last recorded {start:%d %b %H:%M} to {end:%H:%M} ({detail}).")
+                     f"Last recorded {start:%d %b %H:%M} to {end:%H:%M} ({detail}).{recovery}")
     return notes
 
 
 def sqlite_value(path: Path, query: str):
-    connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)
     try:
         row = connection.execute(query).fetchone()
         return row[0] if row else None
@@ -1671,7 +1677,7 @@ def social_curation_check() -> tuple[dict, list[str]]:
             issues.append("job:social-curation")
     try:
         connection = sqlite3.connect(
-            f"file:{SOCIAL_DB}?mode=ro", uri=True)
+            SOCIAL_DB.resolve().as_uri() + "?mode=ro", uri=True)
         try:
             rows = connection.execute(
                 "SELECT status, COUNT(*) FROM deliveries GROUP BY status"
@@ -1760,17 +1766,18 @@ def http_ok(url: str) -> bool:
         return False
 
 
-def notify(text: str) -> bool:
-    """Send an alert to Slack and, when it matters, to Tom's phone.
-
-    True if either got it, so a Slack outage doesn't repeat the phone alert."""
-    slack = _notify_slack(text)
-    phone = False
-    if needs_tom(text):
-        phone = notify_phone(text, urgent=True)
-    elif ":white_check_mark:" in text:
-        phone = notify_phone(text, urgent=False)
-    return slack or phone
+def notify(text: str, *, phone: str | None = None) -> bool:
+    """Retry only failed destinations. Never log private payloads or URLs."""
+    slack_ok = _notify_slack(text)
+    phone_ok = phone is None or notify_phone(urgent=phone == "urgent")
+    if not slack_ok:
+        slack_ok = _notify_slack(text)
+    if not phone_ok:
+        phone_ok = notify_phone(urgent=phone == "urgent")
+    if not slack_ok or not phone_ok:
+        print(json.dumps({"slack_sent": slack_ok, "phone_sent": phone_ok if phone else None}))
+    # The timetable also retries on the next check when neither succeeded.
+    return slack_ok or (phone is not None and phone_ok)
 
 
 def _notify_slack(text: str) -> bool:
@@ -1785,20 +1792,25 @@ def _notify_slack(text: str) -> bool:
         with urllib.request.urlopen(request, timeout=15) as response:
             response.read()
             return 200 <= int(response.status) < 300
-    except (OSError, ValueError):
+    except (OSError, ValueError, IndexError):
         return False
 
 
-def needs_tom(text: str) -> bool:
-    """Something is broken, or the message asks Tom to act. "Rejected safely,
-    nothing to do" alerts stay in Slack and the digest and don't buzz."""
-    if ":rotating_light:" in text:
-        return True
-    action = re.search(r"\*You need to do:\*\s*(.*)", text)
-    return bool(action) and not action.group(1).lower().startswith("nothing")
+def timetable_phone(phase: str, attempt: dict, days: int) -> str | None:
+    """Base urgency on the incident even when the Slack wording changes."""
+    if attempt.get("outcome") == "rollback_failed" or days >= TIMETABLE_ESCALATE_DAYS:
+        return "urgent"
+    code = attempt.get("failure_code")
+    if code == "candidate_duplicate_journeys":
+        return "urgent"
+    if phase == "shadow" or code in {
+            "candidate_service_inflation", "candidate_operator_collapse",
+            "candidate_service_collapse", "candidate_future_coverage_cliff"}:
+        return None
+    return "urgent"
 
 
-def notify_phone(text: str, *, urgent: bool) -> bool:
+def notify_phone(*, urgent: bool) -> bool:
     """Push one alert to the ntfy topic Tom's phone subscribes to."""
     try:
         url = PHONE_TOPIC.read_text(encoding="utf-8").splitlines()[0].strip()
@@ -2073,14 +2085,25 @@ def missing_operator_message(missing: list[dict[str, object]]) -> str:
         names.append(f"{item.get('operator', '?')} (routes {routes or 'unknown'}; "
                      f"{item.get('current', '?')} journeys in the previous timetable)")
     return "\n".join((
-        ":large_yellow_circle: *An operator is missing from the timetable*",
-        "What happened: The latest accepted timetable has no journeys for "
-        + "; ".join(names) + ". The source publisher stopped including them.",
-        "What it means: Their buses are not matched to a schedule, so they are "
-        "missing from the map's timetable data and the public performance report.",
-        "*You need to do:* Check whether the operator still runs the service. If "
-        "it does, ask Claude to find out why its data disappeared.",
+        ":large_yellow_circle: *Missing timetable services*",
+        "The latest accepted timetable has no journeys for " + ", ".join(names) + ".",
+        operator_impact(missing),
     ))
+
+
+def operator_impact(missing: list[dict]) -> str:
+    if Path(__file__).name == "bbb-aggregate-health":
+        from audit_operators import BY_CODE
+    else:
+        from pipeline.audit_operators import BY_CODE
+    entries = [BY_CODE.get(item.get("operator")) for item in missing]
+    names = ", ".join(entry.name if entry else str(item.get("operator") or "Unknown")
+                      for entry, item in zip(entries, missing))
+    if entries and all(entry and not entry.publish for entry in entries):
+        return (f"Departures may be incomplete for {names}. "
+                "These services are outside the public performance report.")
+    return (f"Check timetable coverage for {names or 'the missing operator'}. "
+            "Departures and the public performance report may be incomplete.")
 
 
 def editorial_success_message(attempt: dict[str, object]) -> str:
@@ -2239,15 +2262,12 @@ def editorial_reviews(today: date | None = None, path: Path | None = None) -> di
     if not isinstance(document, dict):
         return {}
     overdue = []
-    for section in ("facts", "occasions"):
-        entries = document.get(section)
-        if not isinstance(entries, list):
-            continue
-        for entry in entries:
-            if isinstance(entry, dict):
-                due = _entry_date(entry, "review_due")
-                if due is not None and due < today:
-                    overdue.append(due)
+    facts = document.get("facts")
+    for entry in facts if isinstance(facts, list) else []:
+        if isinstance(entry, dict):
+            due = _entry_date(entry, "review_due")
+            if due is not None and due < today:
+                overdue.append(due)
     return {"count": len(overdue), "oldest_due": min(overdue).isoformat() if overdue else None}
 
 
@@ -2534,8 +2554,8 @@ def main() -> int:
     issues.extend(found)
     editorial_refresh, found = editorial_refresh_check()
     issues.extend(found)
-    notes = timetable_notes(expired_source_corrections(),
-                            expired_coverage_allowances())
+    expired_notes = timetable_notes(expired_source_corrections(), expired_coverage_allowances())
+    notes = list(expired_notes)
     notes.extend(unpublished_target_note())
     still_needed = allowances_still_needed()
     if still_needed:
@@ -2635,6 +2655,9 @@ def main() -> int:
         "writer": writer,
         "resource_samples_age_minutes": round(resource_age, 1)
         if resource_age is not None else None,
+        "expiry_notes": expired_notes,
+        "operator_impact": (operator_impact(timetable_promotion.get("missing_operators") or [])
+                            if "timetable:operator-missing" in unique_issues else ""),
         "notes": notes,
         # Plain words for the daily message, so it never prints job names or
         # codes, and says the same thing as the immediate alert (#141).
@@ -2727,8 +2750,9 @@ def main() -> int:
             or urgent_recovery_failure)
         message = timetable_failure_message(
             phase, automation_attempt, failing_days)
+        phone = timetable_phone(phase, automation_attempt, failing_days)
         if should_notify and fingerprint not in notified_failures:
-            if notify(message):
+            if notify(message, phone=phone):
                 notified_failures.append(fingerprint)
                 pending_timetable_failure = ""
                 reminded_at = now.isoformat()
@@ -2737,7 +2761,7 @@ def main() -> int:
                 # safe candidate while the same incident remains open.
                 pending_timetable_failure = fingerprint
         elif reminder_due or not reminded_at:
-            if notify(message):
+            if notify(message, phone=phone):
                 reminded_at = now.isoformat()
             if fingerprint in notified_failures:
                 pending_timetable_failure = ""
@@ -2755,7 +2779,7 @@ def main() -> int:
         promotion = timetable_automation.get("promotion")
         promotion = promotion if isinstance(promotion, dict) else {}
         notify(missing_operator_message(
-            list(promotion.get("missing_operators") or [])))
+            list(promotion.get("missing_operators") or [])), phone="urgent")
         remaining_opened.remove("timetable:operator-missing")
     editorial_issues = {
         "job:editorial-refresh",
@@ -2763,16 +2787,16 @@ def main() -> int:
         "job:editorial-promote",
     }.intersection(remaining_opened)
     if editorial_issues:
-        notify(editorial_failure_message(editorial_refresh))
+        notify(editorial_failure_message(editorial_refresh), phone="urgent")
         remaining_opened = [
             issue for issue in remaining_opened
             if issue not in editorial_issues
         ]
     if "job:fleet-automation" in remaining_opened:
-        notify(fleet_failure_message(fleet_automation))
+        notify(fleet_failure_message(fleet_automation), phone="urgent")
         remaining_opened.remove("job:fleet-automation")
     if "timetable:allowance-still-needed" in remaining_opened:
-        notify(allowance_still_needed_message(still_needed))
+        notify(allowance_still_needed_message(still_needed), phone="urgent")
         remaining_opened.remove("timetable:allowance-still-needed")
     if "feed:positions" in remaining_opened:
         loss = gaps["position_losses"][-1]
@@ -2781,7 +2805,7 @@ def main() -> int:
                "The map, bot and audit may be missing buses. This does not show cancellations.")
         remaining_opened.remove("feed:positions")
     if remaining_opened:
-        notify(general_incident_message(remaining_opened, jobs))
+        notify(general_incident_message(remaining_opened, jobs), phone="urgent")
 
     timetable_resolved = "job:timetable-automation" in resolved
     recovery_pending = bool(
@@ -2791,13 +2815,14 @@ def main() -> int:
         recovery_pending = not notify(
             ":white_check_mark: *Timetable update recovered*\n"
             "The latest automatic check completed safely. The map, website "
-            "and bot are using healthy timetable data again.")
+            "and bot are using healthy timetable data again.",
+            phone=None if unique_issues else "recovery")
     # The position warning and scheduled-job recoveries stay in the digest. Keep
     # immediate recovery messages for user-visible services and endpoints.
     daily_only_recoveries = {
         "job:digest", "job:locality-automation", "job:audit-publish",
         "job:audit-rollup", "job:audit-snapshot", "job:data-health",
-        "job:collector-anomaly", "feed:positions",
+        "job:collector-anomaly", "feed:positions", "timetable:operator-missing",
     }
     remaining_resolved = [
         issue for issue in resolved
@@ -2805,7 +2830,8 @@ def main() -> int:
         and issue not in daily_only_recoveries
     ]
     if remaining_resolved:
-        notify(general_recovery_message(remaining_resolved))
+        notify(general_recovery_message(remaining_resolved),
+               phone=None if unique_issues else "recovery")
     atomic_json(incident_path, {
         "updated_at": utcnow().isoformat(),
         "active": unique_issues,
