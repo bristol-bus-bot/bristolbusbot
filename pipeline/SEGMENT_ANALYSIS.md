@@ -1,8 +1,10 @@
 # Where the timetable doesn't fit: investigation (planning #78)
 
-Status: **investigation**. Nothing here is published. This note says what the
-data can support, what it can't, and proposes an approach for review before
-anything is built for the public.
+Status: **shipped (historical investigation note)**. This document records the
+October 2026 laptop investigation behind planning #78. Nightly segment
+computation (`pipeline/audit_segments.py`, run inside `audit_rollup.py`) and
+public per-operator export (`segments/<operator>.json` on the audit site) are
+now live; see `audit-site/AUDIT_METHODOLOGY.md#where-the-timetable-doesnt-fit`.
 
 ## The measure
 
@@ -150,26 +152,21 @@ Laptop copies taken from the Pi on 25 October: the last four weeks of
   median timetabled minutes, but a window that spans a change should be split
   at the change before anything is published.
 
-## Proposed approach
+## Proposed approach (historical October 2026 notes)
 
 1. ~~**First real run (laptop).**~~ Done on 25 October (above). The full CSV of
    4,702 groups stays on the laptop and isn't committed.
-2. ~~**Review.**~~ Done (above). The checks are repeatable and should become part
-   of the nightly job: reading errors, week-to-week steadiness, recovery time,
-   and waiting points.
-3. **Decide whether and how to publish (Tom).** The research comment's
-   suggestion, in order:
-   - the audit route page: a route "ribbon" coloured by time lost or gained,
-     a stretch × band grid and a "timetable allows / buses take" table for the
-     worst five stretches, in per-route files like the hourly ones (planning #77);
-   - the bus profile Record tab, showing "how this route usually runs, all
-     buses", never a per-bus stretch analysis;
-   - Journey tab hints and live-map colouring last.
-4. **Then automate.** Once the method is trusted, compute it nightly in the
-   rollup like the hourly table. It's a single pass over the day's raw rows
-   plus a timetable lookup, small enough for the Pi.
+2. ~~**Review.**~~ Done (above). The checks are repeatable and are now part of
+   the nightly job: reading errors, week-to-week steadiness, recovery time, and
+   waiting points.
+3. ~~**Publish (audit route page).**~~ Shipped: per-operator
+   `segments/<operator>.json` files feed the audit route panels (see
+   `audit-site/AUDIT_METHODOLOGY.md#where-the-timetable-doesnt-fit`). Bus profile
+   Record tabs and live-map colouring remain separate work.
+4. ~~**Automate.**~~ Shipped: `pipeline/audit_segments.py` runs nightly inside
+   `audit_rollup.py` and writes `daily_segment_changes`.
 
-## Decisions needed
+## Decisions recorded in the October investigation
 
 - Is a 4-week window with a 30-journey minimum the right bar? The first run
   says it works for weekdays but not weekends (32 routes at weekend

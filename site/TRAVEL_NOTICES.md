@@ -31,9 +31,9 @@ responses. Source text is rendered as text, and links require HTTPS.
 
 ## Seeing a notice before tapping
 
-`/api/notices/stops` returns `{stop_code: status}` for every stop with a notice
-the stop panel would show, using the same rules, and nothing while the feed is
-out of date. The map refreshes it once a minute. A stop with a current or
+`/api/notices/stops` returns `{"stops": {stop_code: status}, "available": true|false, "checked_at": ...}`
+for every stop with a notice the stop panel would show, using the same rules,
+and an empty `stops` map with `available: false` while the feed is out of date. The map refreshes it once a minute. A stop with a current or
 date-uncertain notice is drawn larger, in amber, with a "!" mark; an upcoming
 notice gets an amber ring. The popup says which. Selecting the stop puts a
 one-line banner above the stop sign ("Travel notice affects this stop", "...:
