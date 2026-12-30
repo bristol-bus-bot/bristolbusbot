@@ -154,7 +154,10 @@ not averaged from daily percentages. The command refuses a headline whose
 first or last evidence falls more than 14 days inside the selected period; use
 a shorter complete window instead of presenting partial history under a longer
 date label. Route sample qualification uses the audit's journey-cluster rules
-(`sample_rules.py`) alongside the 200-reading floor. Area/ward route evidence
+(`sample_rules.py`), which overwrite the earlier 200-reading
+`--minimum-route-readings` check (that flag is recorded in metadata only, and
+because route rows do not pass `coverage_verified`, routes currently report as
+indicative rather than supported). Area/ward route evidence
 is stored daily in `daily_geo_route_summary`; older days are filled only by the
 scheduled rollup's bounded backfill, never by hand. The pack labels a partially
 backfilled route table instead of implying it covers the whole headline period.
