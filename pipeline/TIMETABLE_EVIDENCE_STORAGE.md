@@ -1,7 +1,7 @@
 # Correction evidence storage
 
 The September 25, 2026 artifact was rejected at 790,392,832 bytes, above the
-unchanged 512 MiB delivery limit. Its duplicate-source correction table occupied
+then-512 MiB delivery limit. Its duplicate-source correction table occupied
 436,248,576 bytes: 318,644 dated receipts repeated only 3,590 distinct JSON
 proofs. September 9 had 25,290 receipts and a 34,365,440-byte correction table.
 Meanwhile stop times fell from 1,958,122 to 1,567,058. This was repeated audit
@@ -28,8 +28,16 @@ no archive path or secret is added to monitoring state.
 The successor-edition calendar repair and the lineage duplicate retirements add
 many more receipts. A dry run on the 28 September candidate produced 5,947
 calendar corrections and 4,040 duplicate trips covering 442,316 dates. After
-compaction the database was 419,966,976 bytes. That is about 18% under the
-512 MiB GitHub limit, just short of the 20% margin this design aims for. If a
-fresh build lands closer to the limit, store duplicate receipts as date ranges
-per trip and basis (as calendar corrections already do) before loosening the
-margin.
+compaction the database was 419,966,976 bytes. That was about 18% under the
+then-512 MiB GitHub limit, just short of the 20% margin this design aimed for.
+If a fresh build lands closer to the limit, store duplicate receipts as date
+ranges per trip and basis (as calendar corrections already do) before loosening
+the margin.
+
+## Shared stop-times layout and 256 MiB limit
+
+Planning #151 enabled the shared stop-times layout (`BBB_TIMETABLE_LAYOUT=shared`
+in `.github/workflows/timetable-build.yml`), storing each repeated journey's
+stop times once and shrinking `timetable.db` to roughly 100 MiB. Following that
+change, `MAX_DATABASE_BYTES` was lowered from 512 MiB to **256 MiB** across CI,
+delivery and aggregate health checks.

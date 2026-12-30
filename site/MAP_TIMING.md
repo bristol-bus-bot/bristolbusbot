@@ -8,10 +8,11 @@ and `unavailable`. Waiting has a null delay, `eventType=waiting`, and a schedule
 departure. `waitingAtOrigin` identifies the first scheduled row regardless of
 its sequence number; intermediate dwell uses `waitingAtStop` instead.
 
-Waiting requires a position within 75 metres of the stop, less than 90 seconds
-old, before its departure. At the origin, the permitted lead is one hour. An
-intermediate stop must have at least two minutes of scheduled dwell and the
-position must be no earlier than five minutes before its scheduled arrival.
+Waiting requires a position within 75 metres of the stop, at most 90 seconds
+old, before its departure; buses with an existing non-negative collector delay
+keep their collector timing instead. At the origin, the permitted lead is one
+hour. An intermediate stop must have at least two minutes of scheduled dwell and
+the position must be no earlier than five minutes before its scheduled arrival.
 The final stop is excluded. Multiple eligible calls are left unclassified.
 This is a map interpretation of a position before departure, not proof that
 the bus remained stationary or an audit observation of departure.
@@ -22,9 +23,10 @@ stop must fit a stored route line within 100 metres in increasing order. The
 vehicle and its enclosing stops must have unambiguous projections. Ambiguity
 elsewhere on a terminal loop is allowed only when a complete ordered stop path
 still exists. Compatible route variants must agree within one minute; missing,
-incompatible or ambiguous geometry produces no estimate. Segments are limited
-to 30 kilometres and one hour. Position advances proportionally between the
-previous stop's departure and the next stop's arrival. Existing -15/+90-minute
+incompatible or ambiguous geometry (including routes with nine or more stored
+variants or shapes over 5,000 vertices) produces no estimate. Segments are
+limited to 30 kilometres and one hour. Position advances proportionally between
+the previous stop's departure and the next stop's arrival. Existing -15/+90-minute
 sanity bounds remain. The result is explicitly labelled estimated.
 
 Schedule lookups and parsed shapes are cached only within each request so a

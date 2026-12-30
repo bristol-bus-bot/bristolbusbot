@@ -1,9 +1,9 @@
 # pipeline
 
 Heavy production timetable builds run in GitHub Actions. The Pi schedules the
-refresh, independently validates the delivered artifact, and owns guarded live
-promotion and rollback. The Windows workstation is the development and
-emergency fallback path.
+refresh, verifies the delivered artifact's hash and provenance manifest, and
+owns guarded live promotion (which re-runs database validation) and rollback.
+The Windows workstation is the development and emergency fallback path.
 
 The timetable builder combines three sources because BODS South West GTFS can
 be lossy:
@@ -32,18 +32,20 @@ approved it and an `expires` date. For that date only, a "not running" exception
 is removed from a calendar that runs normally on the same weekday a week before
 and a week after (the pattern of a wrongly added bank holiday). Each removal is
 recorded in the candidate's `source_date_corrections` table. Every safety check
-still runs. After `expires` the build refuses to start until the entry is
-deleted, so a correction cannot outlive its fault. The first entry is 1 December
-2026 (BODS BSD-1342, planning #128).
+still runs. After `expires`, the build automatically skips the entry and logs
+that it lapsed (and the daily update notes it once), so an expired correction
+never blocks timetable builds. The first entry is 1 December 2026 (BODS
+BSD-1342, planning #128).
 
 Normal production refreshes use the fixed `timetable-build` workflow and the
-Pi's daily shadow-delivery timer. A successful candidate is independently
-revalidated, copied to fixed staging, atomically promoted, and checked by the
-collector, site, bot, the real stop-search endpoint and public health gates with
-automatic database rollback.
-`python deploy\push.py --refresh-timetable` remains the attended workstation
+Pi's daily shadow-delivery timer. Shadow delivery verifies the artifact hash
+and provenance manifest (`recheck=False`); the separate promotion service
+independently re-runs database validation, copies the candidate to fixed staging,
+promotes it atomically, and checks the collector, site, bot, the real
+stop-search endpoint and public health gates with automatic database rollback.
+`python deploy/push.py --refresh-timetable` remains the attended workstation
 fallback. SSH host-key verification is mandatory. Deploy scheduled job code separately with
-`python deploy\push.py --component pipeline`; that never replaces the timetable.
+`python deploy/push.py --component pipeline`; that never replaces the timetable.
 
 `refresh_enrichment.py` audits and refreshes fleet, livery, description,
 geography and route-shape inputs. Other scripts implement audit rollups and
@@ -78,9 +80,11 @@ non-overlapping, both connections are at most 60 minutes, the surrounding
 journeys each have one stable and uniquely identifiable match, and the same
 single vehicle appears on both sides. The two valid-only views fail closed with
 the existing collector health gate and withhold operators whose duty detail is
-less than 95% complete. These are **candidate duty gaps, not cancellations**.
-None of these tables is read by `audit_export.py`, the audit website or the
-test summary generator.
+less than 95% complete. These are **candidate duty gaps, not cancellations**. `audit_export.py` reads
+`daily_trip_coverage_days`, `valid_daily_trip_coverage`,
+`valid_daily_duty_gap_days`, `valid_daily_duty_gap_candidates` and
+`valid_daily_other_journey_gaps` to publish the route journey-coverage and
+duty-gap figures on the audit website.
 
 Restatements and backfills are never run by hand on the live `audit.db`
 (see the golden rule in `AGENTS.md`). Any backfill is built into the scheduled
@@ -149,14 +153,14 @@ database. Percentages are recalculated from summed readings and on-time counts,
 not averaged from daily percentages. The command refuses a headline whose
 first or last evidence falls more than 14 days inside the selected period; use
 a shorter complete window instead of presenting partial history under a longer
-date label. Route figures need 200 readings to be
-treated as more than indicative. Area/ward route evidence is stored daily in
-`daily_geo_route_summary`; older days are filled only by the scheduled rollup's
-bounded backfill, never by hand. The pack
-labels a partially backfilled route table instead of implying it covers the
-whole headline period. It also keeps operator identity beside each route number
-and labels a route as partial when its evidence starts or ends more than 14 days
-inside the selected period.
+date label. Route sample qualification uses the audit's journey-cluster rules
+(`sample_rules.py`) alongside the 200-reading floor. Area/ward route evidence
+is stored daily in `daily_geo_route_summary`; older days are filled only by the
+scheduled rollup's bounded backfill, never by hand. The pack labels a partially
+backfilled route table instead of implying it covers the whole headline period.
+It also keeps operator identity beside each route number and labels a route as
+partial when its evidence starts or ends more than 14 days inside the selected
+period.
 
 The generator withholds the preceding-period percentage-point comparison when
 the two windows cross a recorded audit-method change. It also labels both
@@ -179,28 +183,34 @@ scheduled rollup's bounded backfill, never by hand, and that never rewrites
 published punctuality summaries.
 
 `fbribuses.json` is a generated runtime cache and is intentionally not stored
-in Git. Run `python pipeline/update_fleet_data.py`, or
-`python pipeline/refresh_enrichment.py --fix` for the complete enrichment
-refresh, to create the local cache. The refresh command distributes it to the
-site and bot working directories without committing it.
+in Git. `pipeline/update_fleet_data.py` requires `--live`, `--candidate` and
+`--report` to build a shadow candidate against an existing live fleet file; it
+never creates one from scratch or promotes it. `python pipeline/refresh_enrichment.py --fix`
+likewise builds a shadow candidate (`pipeline/fbribuses.candidate.json` and a
+report) without distributing files to `site/` or `bot/`.
 
 On the Pi, the audit's authoritative private copy is
 `/var/lib/bristolbusbot/enrichment/fbribuses.json`. Pipeline releases validate
 that durable file during setup and health checks, but never package or replace
 it. The initial copy was bootstrapped atomically from a validated live release
 on 4 August 2026 with 2,605 vehicles and 4,386 lookup
-entries. The later enrichment automation phase will own candidate generation
-and atomic promotion. Legacy site and bot release paths remain read-only
-fallbacks for development and recovery, not the production source of truth.
+entries. Candidate generation, staging and atomic promotion are now wired
+automatically via the weekly fleet chain (`bbb-fleet-refresh.timer` →
+`bbb-fleet-stage` → `bbb-enrichment-promote@fleet`) and the post-timetable
+locality chain (`bbb-locality-refresh` → `bbb-locality-stage` →
+`bbb-enrichment-promote@localities`). Legacy site and bot release paths remain
+read-only fallbacks for development and recovery, not the production source of
+truth.
 
 `audit_vehicle_identity.py` is the read-only collision check. It compares the
 historical bare-fleet-code lookup with registration-first, operator-scoped
 matching across vehicles observed in `live.db` and recent `audit.db` data. It
 prints bounded counts/examples, never description text, and opens both databases
-read-only. For example on the Pi:
+read-only. Run it on local PC copies (passing explicit database, fleet and
+description paths as needed, per `AGENTS.md`):
 
 ```sh
-python3 audit_vehicle_identity.py --max-examples 10
+python3 pipeline/audit_vehicle_identity.py --max-examples 10
 ```
 
 `refresh_enrichment.py` now writes schema-2 blurb scope with

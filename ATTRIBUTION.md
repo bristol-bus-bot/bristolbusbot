@@ -16,13 +16,20 @@ Government Licence v3.0.
   adjustments, licensed under the [ODbL](https://opendatacommons.org/licenses/odbl/1-0/).
   See [depot data provenance](site/DEPOT_BOUNDARIES.md) and
   [OpenStreetMap copyright](https://www.openstreetmap.org/copyright).
-- **Bristol City Council, Bristol Bus Stops** - local stop-name and facility
-  enrichment. Open Government Licence.
+- **Bristol City Council, Bristol Bus Stops** - local stop-name, street,
+  locality and authority enrichment. Open Government Licence.
   https://www.data.gov.uk/dataset/bee75961-c3b8-4bcf-a41d-2ab7617e4793/bristol-bus-stops-raised-kerbs
 - **ONS Open Geography Portal** - ward and unitary-authority boundaries.
   OGL v3.0; contains OS data © Crown copyright and database right.
 - **bustimes.org** - fleet data (vehicle models, liveries, registrations),
-  community-maintained. Used at low volume with local caching; displayed with
-  attribution and links back.
-- **Bluesky public APIs** - bot post retrieval for display on the live site.
-- **OpenWeather** - weather data used for commentary context (bot).
+  community-maintained. Refreshed on a weekly schedule with local caching;
+  displayed with attribution and links back.
+- **CARTO** - vector map tiles, styles, sprites, glyphs and fallback raster
+  tiles loaded by visitors' browsers on the live map.
+- **Bluesky APIs** - bot posting and account lookups (`bot/`) and public post
+  verification (`social/`). The live website reads recent bot posts from the
+  bot's local API rather than calling Bluesky directly.
+- **OpenWeather** - weather data used for commentary context (`bot/`).
+- **TomTom** - optional live traffic flow context (`bot/`).
+- **Google Gemini API / Agent Platform** - commentary generation (`bot/`) and
+  automated bus-description generation.

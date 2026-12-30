@@ -91,7 +91,8 @@ does not need another model's review before Tom says yes.
    the PC (planning #175 automates this). Tom looks at these before he
    says yes.
 4. Anything that runs automatically is listed in the README's table of
-   automatic jobs (planning #174), so nothing is "automated" that isn't.
+   automatic jobs (tracked in planning #174, not yet added), so nothing is
+   "automated" that isn't.
 
 **Never merge with a check pending, stuck or failing.** If a check is
 stuck, stop and tell Tom. Don't re-run it with an empty commit and don't
@@ -160,9 +161,10 @@ For each, smallest risk first:
 
 1. Bring it up to date with `main`, wait for CI, and read the package's
    changelog for breaking changes between the two versions.
-2. Run the relevant tests on the PC as well as CI. A pipeline runtime
-   update also needs `pipeline/requirements.lock` regenerated with the `uv`
-   command recorded at the top of that file, or the Pi never receives it.
+2. Run the relevant tests on the PC as well as CI. A Python dependency
+   update for `collector/`, `site/` or `pipeline/` also needs its
+   `requirements.lock` regenerated with the `uv` command recorded at the top
+   of that file, or the Pi never receives it.
 3. If it passes, merge it. If it fails for a reason that is quick to fix in
    our code, fix it in the same pull request. If it fails for a reason outside
    our control, leave it open with a one-line comment saying exactly what it
@@ -179,7 +181,7 @@ Report to Tom only what was merged, and what was held and why.
 
 | Folder | What it is |
 |---|---|
-| `audit-site/`, `bot/`, `collector/`, `deploy/`, `pipeline/`, `scripts/`, `site/`, `social/` | The project |
+| `audit-site/`, `bot/`, `collector/`, `deploy/`, `pipeline/`, `scripts/`, `shared/`, `site/`, `social/` | The project |
 | `docs/` | Tom's private planning notes (ignored by Git). Read `docs/AGENTS.md` before relying on them |
 | `.scratch/` | AI and one-off working files (ignored by Git) |
 | `.venv/`, `node_modules/`, `dist/`, `__pycache__/` | Installed tools and build output (ignored) |

@@ -11,11 +11,12 @@ Dolphin. Express coaches (National Express, FlixBus and Stagecoach's Falcon)
 and ferries are not local bus services and are not audited, although they
 appear on the live map and departure boards.
 
-Two operators are included but not yet measurable. The regional timetable we
-build from holds almost none of Taylors Travel's or Bakers Dolphin's
-journeys, so their buses cannot be matched to a scheduled trip. They will
-appear once their own timetable files are added to the build. This page sets out exactly how
-the figures are produced and where they can be wrong.
+One operator is included but not yet measurable. The regional timetable we
+build from holds almost none of Taylors Travel's journeys, so its buses
+cannot be matched to a scheduled trip. They will appear once its own timetable
+files are added to the build. Bakers Dolphin is now measured alongside the
+other local operators. This page sets out exactly how the figures are produced
+and where they can be wrong.
 
 ## Data sources
 
@@ -58,11 +59,13 @@ are included in the published figures.
 When a matched reading looks internally contradictory, the collector saves a
 small private receipt explaining the decision. A receipt is created only for
 an implausible timestamp rejected by the sanity gate, a delay of at least 45
-minutes (or at least 10 minutes early), or a chosen trip/direction that changes
-while the feed still describes the same vehicle journey. It records the chosen
-trip, match route, a maximum of three plausible alternatives, distance, delay,
-normalised SIRI identifiers and the applicable timetable edition where known.
-It never stores the raw SIRI document.
+minutes (or at least 10 minutes early), a chosen trip/direction that changes
+while the feed still describes the same vehicle journey, or an ambiguous stop
+visit (`ambiguous_stop_visit`, where two non-adjacent stops within 75 metres
+both have plausible delays and the reading is dropped rather than guessed). It
+records the chosen trip, match route, a maximum of three plausible
+alternatives, distance, delay, normalised SIRI identifiers and the applicable
+timetable edition where known. It never stores the raw SIRI document.
 
 These receipts are evidence for debugging the matcher, not audit observations
 and not a new source of published statistics. Ordinary readings do not run the
@@ -146,7 +149,7 @@ which the scheme provides no target.
 ### The six delay bands
 
 Every reading also falls into one of six bands, published for each route,
-each operator and the network ("Show all six bands" under the headline).
+each operator and the network ("Six bands" under the headline).
 Delay is the reading's time minus the timetable's, in seconds:
 
 | Band | Delay |
@@ -328,8 +331,10 @@ project, and nothing on this page depends on it.
 ## Fleet (model and electric)
 
 Each reading carries the vehicle reference, which is matched to fleet data to get
-the model and whether it is electric. This drives the electric-vs-diesel split
-and the per-model figures, including which service numbers each model runs.
+the model and powertrain. This drives the electric-vs-other comparison, the five
+power categories (electric, gas, hybrid, diesel, other) and the per-model
+figures (the page table shows model, bus count and on-time share, while
+per-model route lists remain in the downloadable JSON data).
 Vehicles are assigned to routes operationally and change day to day, so by-model
 punctuality is indicative of how a vehicle type performs on the work it happened
 to do, not a verdict on the vehicle itself.
@@ -359,9 +364,12 @@ Tickenham") is built from the timetable, not written by hand. It uses the
 commonest journey pattern in the route's busier direction. The two ends are
 named by their town, and the towns of the timing points in between give the
 "via" (up to three). Towns are the NaPTAN locality of each stop; a stop
-missing from that list borrows the town of stops with the same name in its
-ward. Where one end is outside the West of England and has no town on record,
-the description starts "From" the end we can name.
+missing from that list borrows first from stops with the same name in its ward,
+and otherwise falls back to the commonest town in its ward. Where one end lacks
+a town on record, it prints its stop name without a town (for example,
+"Bristol Bus Station (Bristol) to Bristol Airport Interchange");
+`From <stop> (<town>)` is used only when both ends share the same stop name
+and one town is known.
 
 ## Frequent services
 

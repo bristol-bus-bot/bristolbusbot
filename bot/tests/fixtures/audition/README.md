@@ -29,9 +29,12 @@ comparison page and PR before accepting changes to the bot's voice.
 
 The initial recording used `gemini-3.6-flash`: 74 calls from a 120-call allowance,
 30 verified final outputs, eight cases repaired and 83,796 reported total tokens.
-All six subjects occur. Replaying the recording reproduced every final post and
-its publication history with zero new calls. Passing the verifier is not proof
-of good prose; this selected collection cannot estimate the live fallback rate.
+All six subjects from the schema at recording time (`service`, `livery`,
+`weather`, `depot`, `wider`, `traffic`) occur; vehicle aspects and
+timetable-fit were added later. Replaying the recording reproduced every final
+post and its publication history with zero new calls. Passing the verifier is
+not proof of good prose; this selected collection cannot estimate the live
+fallback rate.
 
 Do not silently refresh these cases or rewrite the baseline. A new source snapshot
 is a new experiment with a new fixture digest and a separately approved budget.

@@ -1,7 +1,13 @@
 # bristolbuses.live
 
-The Flask/Leaflet live map and departure board. It is a read-only consumer of
-the shared collector's `live.db` and the validated timetable database.
+The Flask/Leaflet/MapLibre GL JS live map, departure board, route punctuality
+pages (`/routes/...`), vehicle profile pages (`/vehicles/...`) and travel
+notices. Public routes are read-only consumers of the shared collector's
+`live.db`, the validated timetable database, nightly audit outputs and the
+bot's loopback API. An optional private, phone-paired spot-check reporting
+page (`BBB_REPORT_SLUG` and `BBB_REPORT_TOKEN`) writes maintainer reports to
+`/var/lib/bristolbusbot/reports/reports.db` and reads NaPTAN stop travel
+directions from `app/data/stop_bearings.json`.
 
 Run locally:
 
@@ -33,12 +39,16 @@ named tunnel.
 
 The marker centre is the live running state: a green circle is on time, a red
 square is late, an amber upward triangle is early, a blue doughnut is waiting
-at the route origin, and a small grey dot is at a depot. The surrounding ring
-is the vehicle livery and the outside nose points in its reported direction of
-travel. A yellow corner tag means the bot posted about that journey. Route and
-status filters redraw non-matches as outlines while retaining their status
-colour and shape. The visible moving-bus mark is 32 px inside a 44 px pointer
-target for mobile use. A grey centre inside the livery ring means timing is
+before departure (at the route origin or an intermediate scheduled stopover),
+and a small grey dot is at a depot. On moving buses, the surrounding ring is
+the vehicle livery and the outside nose points in its reported direction of
+travel; waiting markers use a neutral ring with no livery ring or nose, and
+depot dots have neither. A yellow corner tag means the bot posted about that
+journey. Route and status filters redraw non-matching moving buses and depot
+dots as outlines while retaining their status colour and shape; waiting markers
+keep their doughnut form. The visible moving-bus mark is 32 px inside a 44 px
+pointer target for mobile use (focused route-view markers are 34 px inside
+48 px). A grey centre inside the livery ring means timing is
 unavailable; it is distinct from the small depot dot. These buses remain
 visible and have their own count/filter instead of being counted as on time.
 The API preserves a missing delay as `delayMinutes: null` with
@@ -63,7 +73,8 @@ CARTO is the intentional browser-side third-party dependency. The browser
 fetches styles, vector tiles, sprites and map-label glyphs from
 `basemaps.cartocdn.com` and its subdomains. CARTO receives the visitor's IP
 address, user agent and requested map coordinates. No remote executable code
-is loaded. CSP permits these resources in `connect-src`; module workers and
+is loaded. CSP permits these resources in `connect-src` and (for raster
+fallback) `img-src`; module workers and
 scripts remain same-origin, without `unsafe-eval` or blob worker permission.
 
 If module loading, WebGL or a map resource fails, or initial/style loading
