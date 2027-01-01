@@ -109,6 +109,10 @@ export class SocialMediaManager {
      * Initialize social media service
      */
     async initialize(): Promise<void> {
+        if (this.socialConfig.testMode) {
+            logger.info('Test mode: Bluesky access disabled');
+            return;
+        }
         if (!this.socialConfig.handle || !this.socialConfig.appPassword) {
             logger.warn('Bluesky credentials not configured. Bluesky posting will be disabled.');
         } else {
@@ -589,6 +593,9 @@ export class SocialMediaManager {
         // Self-rescheduling timer so the 2027 interval switch takes effect without a restart.
         this.scheduleNextPost(initialIntervalMs);
 
+        // Test runs still exercise the posting schedule, without social polling.
+        if (this.socialConfig.testMode) return;
+
         // Fetch follower counts on startup and then hourly
         this.updateFollowerCounts().catch(error => {
             logger.error('Error in initial follower count fetch', { error: error.message });
@@ -738,6 +745,7 @@ public async processEventCollector(): Promise<void> {
      * Called periodically to keep AI context aware of audience size
      */
     async updateFollowerCounts(): Promise<void> {
+        if (this.socialConfig.testMode) return;
         try {
             await this.aiCommentary?.getPublicationLedger().collectMetrics(async uris => {
                 if (!this.bluesky.configured) return [];
@@ -829,6 +837,7 @@ public async processEventCollector(): Promise<void> {
      * Fetch recent posts from Bluesky (for AI context)
      */
     async fetchRecentPostsFromBluesky(limit: number = 5): Promise<string[]> {
+        if (this.socialConfig.testMode) return [];
         try {
             if (!this.bluesky.configured) {
                 return [];

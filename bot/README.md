@@ -63,12 +63,13 @@ post that reached Bluesky is not published twice. The session file holds live
 tokens: it is written atomically with mode 0600 and is ignored by Git. Delete it
 (and restart) to force a fresh login, for example after revoking the app password.
 
-`TEST_MODE=true` suppresses posting, but if `BSKY_HANDLE` and
-`BSKY_APP_PASSWORD` are set in `.env`, background follower refreshes and
-recent-post lookups still authenticate with and read from Bluesky. Leave
-Bluesky credentials blank for completely offline local runs, or use
-`node scripts/bluesky-smoke.mjs` against a separate test account, never the
-live one.
+Run `npm run windows-test` or `npm run windows-summary` to build and
+start in test mode on port 3001. Both override conflicting local settings.
+With `TEST_MODE=true` the bot simulates posts, skips Bluesky logins,
+follower and engagement checks, and uses local history for the writer.
+Other services such as the AI provider may still use the network.
+Only use the separate `node scripts/bluesky-smoke.mjs` integration
+check with a dedicated test account.
 
 ## Post subject cycle
 
