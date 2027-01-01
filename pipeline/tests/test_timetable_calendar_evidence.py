@@ -105,3 +105,91 @@ def test_route_direction_code_or_schedule_mismatch_cannot_remove_exclusion(tmp_p
     monkeypatch.setattr(calendar, 'source_evidence', lambda *_: ({tuple(key): [PROOF]}, {PROOF.scope: {PROOF.start}}))
     assert calendar.reconcile_database(path, tmp_path)['trips_corrected'] == 0
     assert db.execute('SELECT DISTINCT service_id FROM trips').fetchall() == [('shared',)]
+
+
+HOLIDAY_PROFILE = b'''<OperatingProfile><RegularDayType><DaysOfWeek>
+<Friday/></DaysOfWeek></RegularDayType><BankHolidayOperation>
+<DaysOfOperation><NewYearsDay/></DaysOfOperation>
+<DaysOfNonOperation><ChristmasDay/><GoodFriday/></DaysOfNonOperation>
+</BankHolidayOperation></OperatingProfile>'''
+NEW_YEAR = date(2027, 1, 1)
+
+
+def test_a_holiday_the_source_names_as_operating_is_proven():
+    assert calendar.holiday_operating_day(HOLIDAY_PROFILE, NEW_YEAR) is True
+    assert calendar.proven_operating_day(HOLIDAY_PROFILE, NEW_YEAR)
+    assert calendar.holiday_operating_day(HOLIDAY_PROFILE, date(2027, 3, 26)) is False
+    dated = HOLIDAY_PROFILE.replace(b'<NewYearsDay/>', b'<OtherPublicHoliday><Description>x</Description>'
+                                    b'<Date>2027-01-01</Date></OtherPublicHoliday>')
+    assert calendar.holiday_operating_day(dated, NEW_YEAR) is True
+
+
+@pytest.mark.parametrize('profile', [
+    PROFILE,  # weekday pattern alone, holiday never mentioned
+    HOLIDAY_PROFILE.replace(b'<ChristmasDay/>', b'<NewYearsDay/>'),
+    HOLIDAY_PROFILE.replace(b'<ChristmasDay/>', b'<AllBankHolidays/>'),
+    HOLIDAY_PROFILE.replace(b'</OperatingProfile>', b'<SpecialDaysOperation/></OperatingProfile>'),
+    HOLIDAY_PROFILE.replace(b'</OperatingProfile>',
+                            b'<ServicedOrganisationDayType/></OperatingProfile>'),
+    b'', b'<broken'])
+def test_silent_contradictory_or_unsupported_holiday_rules_prove_nothing(profile):
+    assert calendar.holiday_operating_day(profile, NEW_YEAR) is None
+    assert not calendar.proven_operating_day(profile, NEW_YEAR)
+
+
+def test_substitute_day_rules_only_apply_to_the_substitute_day():
+    both = HOLIDAY_PROFILE.replace(b'<ChristmasDay/>', b'<NewYearsDayHoliday/>')
+    assert calendar.holiday_operating_day(both, NEW_YEAR) is True  # no substitute in 2027
+    assert calendar.holiday_operating_day(both, date(2028, 1, 1)) is True  # a Saturday
+    assert calendar.holiday_operating_day(both, date(2028, 1, 3)) is False
+
+
+def holiday_database(path):
+    db = database(path)
+    db.executescript("""
+    DELETE FROM trips;
+    INSERT INTO calendar VALUES('friday',0,0,0,0,1,0,0,'20261227','20270927');
+    INSERT INTO calendar_dates VALUES('friday','20270101',2),('friday','20270326',2);
+    INSERT INTO trips VALUES('holiday','r','friday',1,'VJ9'),('ordinary','r','friday',1,'VJ8');
+    INSERT INTO stop_times VALUES('holiday','A',0,'09:00:00','09:00:00'),('holiday','B',1,'10:00:00','10:00:00'),
+        ('ordinary','A',0,'07:00:00','07:00:00'),('ordinary','B',1,'08:00:00','08:00:00');
+    """)
+    db.commit()
+    return db
+
+
+HOLIDAY_CALLS = (('A', '09:00:00', '09:00:00'), ('B', '10:00:00', '10:00:00'))
+HOLIDAY_PROOF = replace(PROOF, start=date(2026, 12, 27), profile=HOLIDAY_PROFILE)
+
+
+def test_only_the_named_holiday_journey_is_restored(tmp_path, monkeypatch):
+    path = tmp_path / 'candidate.db'
+    db = holiday_database(path)
+    ordinary_calls = (('A', '07:00:00', '07:00:00'), ('B', '08:00:00', '08:00:00'))
+    monkeypatch.setattr(calendar, 'source_evidence', lambda *_: (
+        {('X4', 1, 'VJ9', HOLIDAY_CALLS): [HOLIDAY_PROOF],
+         ('X4', 1, 'VJ8', ordinary_calls): [replace(HOLIDAY_PROOF, profile=PROFILE)]},
+        {PROOF.scope: {HOLIDAY_PROOF.start}}))
+    assert calendar.reconcile_database(path, tmp_path) == {'trips_corrected': 1, 'exclusions_corrected': 1}
+    new = db.execute("SELECT service_id FROM trips WHERE trip_id='holiday'").fetchone()[0]
+    assert db.execute('SELECT date FROM calendar_dates WHERE service_id=?', (new,)).fetchall() == [('20270326',)]
+    assert db.execute("SELECT service_id FROM trips WHERE trip_id='ordinary'").fetchone()[0] == 'friday'
+
+
+@pytest.mark.parametrize('start,refused', [
+    (date(2026, 12, 18), True), (date(2026, 12, 11), False)])
+def test_holiday_shortfall_refuses_close_to_the_day_and_reports_before(tmp_path, start, refused):
+    import timetable_quality_gates as gates
+    from timetable_source_index import SourceIndex, SourceJourney
+    path = tmp_path / 'candidate.db'
+    db = holiday_database(path)
+    index = SourceIndex()
+    index.add(SourceJourney('X4', 1, 'VJ9', HOLIDAY_CALLS, HOLIDAY_PROOF))
+    result = gates.holiday_source_coverage(path, index, start)
+    assert result['holidays'] == [{'date': '2027-01-01', 'candidate': 0, 'source_holiday': 1,
+                                   'lines_without_service': ['X4'], 'short': True, 'refused': refused}]
+    assert result['passed'] is not refused
+    calendar.reconcile_database(path, tmp_path, index)
+    assert db.execute('SELECT count(*) FROM calendar_source_corrections').fetchone()[0] == 1
+    fixed = gates.holiday_source_coverage(path, index, start)
+    assert fixed['passed'] and not fixed['holidays'][0]['short']

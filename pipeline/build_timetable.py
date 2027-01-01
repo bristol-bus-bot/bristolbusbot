@@ -131,6 +131,7 @@ def quality_failure_summary(quality: dict, limit: int = 10) -> dict:
             "lower_ratio", "upper_ratio", "worst") if key in check}
         if isinstance(check.get("failures"), list):
             summary[name]["failures"] = check["failures"][:limit]
+    summary["holiday_source_coverage"] = quality.get("holiday_source_coverage")
     return summary
 
 
@@ -414,6 +415,11 @@ def main():
         logger.exception("Timetable size report could not be produced")
     QUALITY_STATUS.write_text(json.dumps(quality, indent=2, sort_keys=True) + "\n",
                               encoding="utf-8")
+    for holiday in (quality.get("holiday_source_coverage") or {}).get("holidays", []):
+        logger.log(logging.WARNING if holiday["short"] else logging.INFO,
+                   "First holiday service on %s: %s journeys in this timetable, %s in First's "
+                   "own files. Routes with none: %s", holiday["date"], holiday["candidate"],
+                   holiday["source_holiday"], ", ".join(holiday["lines_without_service"]) or "no route")
     if not quality["passed"]:
         logger.error("VALIDATION FAILED: candidate contains duplicated or source-inconsistent "
                      "First service: %s", json.dumps(quality_failure_summary(quality), sort_keys=True))

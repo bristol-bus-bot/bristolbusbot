@@ -17,6 +17,14 @@ coverage". These checks run on the disposable candidate after reconciliation.
     (strict evaluator), restricted to lines the candidate carries. Unknown or
     unsupported profiles widen the upper bound; they never count as operating.
 
+``holiday_source_coverage``
+    FBRI service on dates First's own TXC names as holidays it runs on. An
+    ordinary-day check cannot judge these, and the comparison with the live
+    timetable cannot either once both are empty: on 1 January 2027 the feed had
+    no First journeys at all although First had registered 314. A shortfall
+    within ``HOLIDAY_REFUSAL_DAYS`` refuses the candidate, which alerts through
+    the failed build; one further ahead is reported only.
+
 Only FBRI can fail: no authoritative source exists for other operators.
 """
 from __future__ import annotations
@@ -33,6 +41,7 @@ SOURCE_UPPER_RATIO = 1.10
 SOURCE_LOWER_RATIO = 0.85
 DEFAULT_DAYS = 180
 SOURCE_DAYS = 42
+HOLIDAY_REFUSAL_DAYS = 14
 
 
 def _parse(text: str) -> date:
@@ -160,9 +169,44 @@ def source_schedule_agreement(path: Path, index, start: date,
             'sample': results[:7]}
 
 
+def holiday_source_coverage(path: Path, index, start: date,
+                            days: int = SOURCE_DAYS) -> dict:
+    """Compare the candidate with the holidays First explicitly registers."""
+    from timetable_calendar_evidence import holiday_dates, holiday_operating_day
+    with sqlite3.connect(f'file:{path}?mode=ro', uri=True) as connection:
+        trips, signature, calendars, exceptions = _fbri_activity(connection)
+    lines = {route for _, route, _ in trips.values()}
+    window = [start + timedelta(days=offset) for offset in range(days)]
+    named = {day for year in {day.year for day in window} for day in holiday_dates(year).values()}
+    results = []
+    for day in window:
+        if day not in named:
+            continue
+        expected = {(journey.line, journey.direction, journey.calls) for journey in index.journeys
+                    if journey.line in lines
+                    and index.in_force(journey.scope, day) == journey.start
+                    and holiday_operating_day(journey.evidence.profile, day) is True}
+        if not expected:
+            continue
+        listed = {(route, direction, signature[trip])
+                  for trip, (service, route, direction) in trips.items()
+                  if trip in signature and _active(service, day, calendars, exceptions)}
+        short = len(listed) < len(expected) * SOURCE_LOWER_RATIO
+        results.append({
+            'date': day.isoformat(), 'candidate': len(listed), 'source_holiday': len(expected),
+            'lines_without_service': sorted({key[0] for key in expected} - {key[0] for key in listed}),
+            'short': short, 'refused': short and (day - start).days <= HOLIDAY_REFUSAL_DAYS})
+    return {'lower_ratio': SOURCE_LOWER_RATIO, 'refusal_days': HOLIDAY_REFUSAL_DAYS,
+            'days': days, 'holidays': results,
+            'passed': not any(item['refused'] for item in results)}
+
+
 def check_candidate_quality(path: Path, index, start: date) -> dict:
     duplicates = duplicate_active_schedules(path, start)
     agreement = source_schedule_agreement(path, index, start) if index is not None else None
-    passed = duplicates['passed'] and (agreement is None or agreement['passed'])
+    holidays = holiday_source_coverage(path, index, start) if index is not None else None
+    passed = (duplicates['passed'] and (agreement is None or agreement['passed'])
+              and (holidays is None or holidays['passed']))
     return {'duplicate_active_schedules': duplicates,
-            'source_schedule_agreement': agreement, 'passed': passed}
+            'source_schedule_agreement': agreement,
+            'holiday_source_coverage': holidays, 'passed': passed}

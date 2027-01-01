@@ -13,10 +13,22 @@ start date for the registered service and line that has begun by the queried day
 Expired source periods cannot provide evidence.
 
 Only simple regular-day profiles are supported. Special-date, organisation,
-periodic, unknown and conflicting rules do not authorize a correction. Public
-holidays, Christmas Eve and New Year's Eve remain excluded from this repair.
-This restriction is intentional: an ordinary weekday schedule cannot establish
-holiday operation. Missing positive holiday services are a separate problem.
+periodic, unknown and conflicting rules do not authorize a correction. An
+ordinary weekday schedule never establishes holiday operation.
+
+A public holiday, Christmas Eve or New Year's Eve can be restored only when the
+exact journey's own profile names that holiday (or its date) under
+`DaysOfOperation` and nowhere says the opposite (`holiday_operating_day`). On
+1 January 2027 the BODS GTFS marked every First journey as not running,
+although First's TransXChange listed 752 for New Year's Day, and the bot
+had no First bus it could time. The repair still needs a GTFS exclusion on the
+journey's own weekday; holiday journeys missing from the GTFS are not invented.
+
+`holiday_source_coverage` in `timetable_quality_gates.py` compares the finished
+candidate with the holidays First explicitly registers over the next 42 days.
+Below 85% of First's journeys it refuses the candidate when the holiday is 14
+days away or less, which alerts through the failed build, and logs a warning
+when it is further ahead.
 
 Corrections clone calendars for only the proven journeys. Other trips sharing
 the original calendar, legitimate removal exceptions and added-service dates
