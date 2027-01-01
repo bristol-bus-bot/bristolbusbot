@@ -207,7 +207,9 @@ truth.
 
 `audit_vehicle_identity.py` is the read-only collision check. It compares the
 historical bare-fleet-code lookup with registration-first, operator-scoped
-matching across vehicles observed in `live.db` and recent `audit.db` data. It
+matching across vehicles observed in `live.db` and recent `audit.db` data.
+The default audit window covers today and the preceding 55 calendar dates. For a historical copy set `--as-of YYYY-MM-DD` and optionally
+`--observed-days N`. The live identity list is independent of that window. It
 prints bounded counts/examples, never description text, and opens both databases
 read-only. Run it on local PC copies (passing explicit database, fleet and
 description paths as needed, per `AGENTS.md`):
