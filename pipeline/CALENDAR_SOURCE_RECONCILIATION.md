@@ -13,10 +13,22 @@ start date for the registered service and line that has begun by the queried day
 Expired source periods cannot provide evidence.
 
 Only simple regular-day profiles are supported. Special-date, organisation,
-periodic, unknown and conflicting rules do not authorize a correction. Public
-holidays, Christmas Eve and New Year's Eve remain excluded from this repair.
-This restriction is intentional: an ordinary weekday schedule cannot establish
-holiday operation. Missing positive holiday services are a separate problem.
+periodic, unknown and conflicting rules do not authorize a correction. An
+ordinary weekday schedule never establishes holiday operation.
+
+A public holiday, Christmas Eve or New Year's Eve can be restored only when the
+exact journey's own profile names that holiday (or its date) under
+`DaysOfOperation` and nowhere says the opposite (`holiday_operating_day`). On
+1 January 2027 the BODS GTFS marked every First journey as not running,
+although First's TransXChange listed 752 for New Year's Day, and the bot
+had no First bus it could time. The repair still needs a GTFS exclusion on the
+journey's own weekday; holiday journeys missing from the GTFS are not invented.
+
+`holiday_source_coverage` in `timetable_quality_gates.py` compares the finished
+candidate with the holidays First explicitly registers over the next 42 days.
+Below 85% of First's journeys it refuses the candidate when the holiday is 14
+days away or less, which alerts through the failed build, and logs a warning
+when it is further ahead.
 
 Corrections clone calendars for only the proven journeys. Other trips sharing
 the original calendar, legitimate removal exceptions and added-service dates
@@ -31,19 +43,19 @@ still fail the full comparison, even if reconciliation fixes another date.
 
 ## Distant holiday coverage
 
-The separately recorded `service-window-v2` acceptance policy permits a failed
+The separately recorded `service-window-v6` acceptance policy permits a failed
 forward comparison only on a recognised recurring England/Wales holiday or
-Christmas/New Year's Eve more than 56 days away. No timetable journeys are
+Christmas/New Year's Eve more than 14 days away. No timetable journeys are
 added by this policy. Numeric inventory, near-term and ordinary-date thresholds
 are unchanged; a run of missing normal days still fails.
 
 Every provisional date and metric is recorded with its original acceptance
-floor and an eight-week review deadline. The last accepted promotion retains
+floor and a two-week review deadline. The last accepted promotion retains
 these obligations across failed attempts and subsequent timetable updates.
 Re-comparison uses the original floor even if the live timetable is already
 sparse on that date. Recovered coverage clears the obligation; unresolved
-coverage within 56 days blocks acceptance. The existing estate monitor also
-raises an incident at the deadline even if no new build runs.
+coverage within 14 days blocks acceptance. The existing estate monitor also
+raises a warning at the deadline even if no new build runs.
 # Identical journey replacements
 
 The disposable build also checks overlapping identities with identical complete
@@ -89,13 +101,15 @@ days outside working ranges are holidays. Dates after the last supplied term,
 public holidays, provisional ranges, missing organisations, conflicting source
 witnesses and unsupported overrides remain unproven.
 
-This exclusion needs the exact journey code and complete source calls; absence
-from a newer file is not evidence. All newest available declarations of that
-exact journey must explicitly agree on non-operation. Only dates with an actual
-schedule collision are considered. Lone special-date services are untouched.
-Receipts are stored in `calendar_nonoperation_corrections`, separately from
-replacement receipts. Trips and stop calls remain intact, and exception-only
-services retain their original representation. Delivery validation is unchanged.
+This exclusion needs the exact journey code and complete source calls; for this
+exact-code check, absence from a newer file alone is not evidence (see below
+for the separate source-index rules covering un-lineaged trips). All newest
+available declarations of that exact journey must explicitly agree on
+non-operation. Only dates with an actual schedule collision are considered.
+Lone special-date services are untouched. Receipts are stored in
+`calendar_nonoperation_corrections`, separately from replacement receipts. Trips
+and stop calls remain intact, and exception-only services retain their original
+representation. Delivery validation is unchanged.
 
 Supplemental journey IDs include the line and source edition start as well as
 the operator journey code. Reusing a code in a later source file must not cause
@@ -116,8 +130,8 @@ published a 4 October edition that the GTFS did not yet carry.
 `timetable_source_index.py` parses First's TXC once. A GTFS trip's lineage is
 every edition declaring its exact line, direction, code and complete calls. An
 edition is *represented* in the GTFS when trips matching it (and not also its
-predecessor) cover at least a quarter of its journeys. Three rules use this, and
-only when the build supplies the index:
+predecessor) cover at least a quarter of its journeys. Six rules use this when
+the build supplies the index (`timetable_duplicate_evidence.py`):
 
 * **Successor edition** (`successor_witness`, calendar repair). When the edition
   in force on the day is the very next edition after the trip's lineage and is
@@ -135,15 +149,27 @@ only when the build supplies the index:
 * **Superseded non-operation** (`superseded_nonoperation`). A trip whose whole
   lineage is older than the represented edition in force on the day is excluded
   on that day only when that edition's identical-schedule journeys all
-  explicitly do not operate. A missing schedule, unknown or unsupported profiles
-  never count. Receipts use `reason: superseded_edition_nonoperation`.
+  explicitly do not operate. For this rule, a missing schedule, unknown or
+  unsupported profiles never count. Receipts use
+  `reason: superseded_edition_nonoperation`.
+* **Withdrawn edition non-operation** (`withdrawn_edition_nonoperation`).
+  Excludes un-lineaged trips when identical schedules in the current editions
+  all explicitly do not operate.
+* **Absent from current edition** (`absent_from_current_edition`). Retires an
+  un-lineaged GTFS trip absent from the current represented First TXC edition
+  when the route and first stop uniquely identify one First scope.
+* **Redated superseded edition** (`superseded_edition_redated_by_feed`).
+  Retires an older edition's trip whose GTFS `start_date` was clipped/re-dated
+  by BODS after a newer represented edition started.
 
 `timetable_quality_gates.py` refuses candidates in which more than 0.5% of a
 day's active First trips duplicate another active trip's complete schedule
 under a different service. It also refuses when the next 42 days of distinct
 First schedules fall outside 85%-110% of First's in-force TXC count (unknown
-profiles widen the upper bound). The Pi comparison adds `candidate_service_inflation`
-for operators growing more than 25% on three near-term days without new routes.
+profiles widen the upper bound). Under `service-window-v6`, the Pi comparison
+adds `candidate_service_inflation` for operators growing more than 25% on three
+near-term days, comparing like-for-like across routes present in both
+timetables on that day (so new routes do not mask inflation on existing ones).
 
 ## Every operator: one listing per journey per day
 
@@ -157,7 +183,7 @@ active under more than one calendar on a date, later copies get a private
 calendar clone without the dates an earlier copy covers. No trip, stop-time or
 vehicle-journey code is removed and the union of operating dates is unchanged.
 
-The Pi comparison (policy `service-window-v4`) counts each public journey once
+The Pi comparison (policy `service-window-v6`) counts each public journey once
 per day on both sides, so a cleaned candidate is not mistaken for a collapse
 against a duplicated live timetable. It refuses a candidate that still lists a
 journey more than once on a day (`candidate_duplicate_journeys`, naming the

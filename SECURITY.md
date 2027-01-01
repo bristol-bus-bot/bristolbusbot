@@ -12,9 +12,12 @@ belong in public issues, not security reports.
 
 ## Scope notes
 
-- The public website is a read-only consumer of locally collected open
-  data. It has no user accounts, stores no visitor data and serves no
-  third-party scripts.
+- All public website routes are read-only consumers of locally collected open
+  data, with no user accounts, no visitor cookies, no stored visitor data and
+  no third-party scripts. An optional private, phone-paired spot-check page
+  for the maintainer writes reports locally under
+  `/var/lib/bristolbusbot/reports/reports.db` using scoped `HttpOnly`,
+  `Secure`, `SameSite=Strict` cookies.
 - The bot's control API binds to loopback on the production host and
   requires a bearer token; it is not internet-reachable.
 - Secrets are never stored in this repository; CI scans both the working

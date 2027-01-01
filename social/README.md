@@ -8,16 +8,18 @@ npm install
 npm run generate -- --input pack.json --output previews
 ```
 
-The full-pack input is a JSON object with `botSaid` and `busWeek` objects. See
-`examples/demo-pack.json` for the shape. The output directory contains seven
-1080 x 1350 JPEGs plus `manifest.json`, which carries captions, per-slide alt
-text and the source facts used for review:
+The full-pack input is a JSON object with `botSaid` and `busWeek` objects.
+`examples/demo-pack.json` currently validates for `--card bot-said` only;
+full-pack validation requires additional `busWeek` qualification, target
+metadata and matching histogram fields produced by `build_pack.py`. The output
+directory contains seven 1080 x 1350 JPEGs plus `manifest.json`, which carries
+captions, per-slide alt text and the source facts used for review:
 
 1. a standalone full-bleed bot-observation card;
 2. the weekly 100-square headline;
 3. actual performance against WECA's targets;
 4. the weekly day-by-day detail;
-5. the weekly delay distribution; and
+5. the weekly delay distribution;
 6. electric versus diesel / other readings and punctuality; and
 7. the same week's results separated by operator.
 
@@ -29,13 +31,17 @@ For production-shaped input, first run `build_pack.py` against the published
 `audit_data.json`, the bot's loopback `/api/recent-posts` response and, when
 available, `--audit-db` pointing at the collector's local audit database. A
 complete weekly carousel requires `--audit-db`; it supplies the aggregate
-delay distribution used by slide 4. The builder
-uses the operator selected in `audit_data.json`, requires seven consecutive
-rollups, at least 1,000 readings and a
-successful bot post with exact journey, stop and event-time provenance.
-The audit database supplies up to 20 real recent observations at the selected
-stop for the quote card's receipt strip. Without it, the card explicitly shows
-only the current observation; the renderer never invents comparison dots.
+delay distribution used by slide 4. The builder uses the operator selected in
+`audit_data.json`, requires seven consecutive rollups (six measured service
+days are allowed when Christmas Day has zero service), journey-sample
+qualification (`supported` or `indicative`), a single target financial year, at
+least 1,000 readings, at least 1,000 fleet-matched powertrain readings, at
+least two qualified operators, and a successful bot post with exact journey,
+stop and event-time provenance. The audit database supplies up to 20 real
+recent observations at the selected stop (within a four-day service-date
+window, excluding origin stops) for the quote card's receipt strip. Without
+it, the card explicitly shows only the current observation; the renderer never
+invents comparison dots.
 
 The published daily rollups are the weekly source of truth. Raw observations
 can occasionally settle after a day's rollup has frozen. If that makes the raw
@@ -52,10 +58,12 @@ python build_pack.py --audit-json audit_data.json `
 npm run generate -- --input pack.json --output previews
 ```
 
-To render only the established Bot Said card, pass `--card bot-said`. In this
-mode the input needs only `generatedAt` and `botSaid`; no weekly audit pack is
-required. Long quotes shrink through bounded font sizes and are refused if
-they cannot fit legibly. They are never truncated.
+To render only the six-slide weekly carousel, pass `--card weekly` (used by
+`curation.py` for the `roundup` command). To render only the established Bot
+Said card, pass `--card bot-said`. In this mode the input needs only
+`generatedAt` and `botSaid`; no weekly audit pack is required. Long quotes
+shrink through bounded font sizes and are refused if they cannot fit legibly.
+They are never truncated.
 
 ```powershell
 python build_pack.py --app-db app_data.db `
@@ -97,8 +105,7 @@ lets completed cards and weekly carousels live in the same private channel
 without the bot replying to each draft. A message containing more than one
 `bsky.app` post link still receives a closed, explanatory refusal.
 
-An attended local link render makes no Slack API call and is useful before the
-Pi setup gate:
+An attended local link render makes no Slack API call:
 
 ```powershell
 python curation.py --db social.db --app-db app_data.db `
@@ -111,15 +118,17 @@ Intentional regeneration requires an explicit new template identity, for
 example `--new-version bot-said-v2`. Re-sharing the same link under the normal
 version reuses the original delivery instead of uploading a duplicate.
 
-The existing incoming webhook cannot upload images. The later Pi setup needs a
-narrow Slack app token with `groups:history`, `groups:read`, `chat:write`,
-`files:write` and `files:read`, and the app must be invited only to the private
-curation channel. `files:read` is needed to reconcile an uncertain upload
-before retrying. The token belongs in a root-only systemd credential file; it
-must never be committed, pasted into chat or logged. Live polling will use:
+The existing incoming webhook cannot upload images. The Slack app uses a
+narrow bot token with `groups:history`, `groups:read`, `chat:write`,
+`files:write` and `files:read`, and is invited only to the private curation
+channel. `files:read` is needed to reconcile an uncertain upload before
+retrying. The token belongs in a root-only systemd credential file; it must
+never be committed, pasted into chat or logged. Live polling runs through
+`social_run.py`, which passes `--audit-json` (required for `roundup`) and reads
+the credential from systemd's `$CREDENTIALS_DIRECTORY/slack-token`:
 
 ```text
-python curation.py ... --slack-credential /run/credentials/slack-token
+python curation.py ... --audit-json /var/lib/bristolbusbot/pipeline/audit_site/audit_data.json --slack-credential /run/credentials/bbb-social-curation.service/slack-token
 ```
 
 The first production poll deliberately records the current Slack time and
@@ -155,9 +164,10 @@ python deploy/push.py --install-layout
 ```
 
 The layout installs `bbb-social-curation.service` and its three-minute timer,
-but leaves the timer disabled. The service is a sandboxed oneshot. It can read
-only `app_data.db`, `audit.db` and the published `audit_data.json`, and can write
-only the delivery ledger at
+but leaves the timer disabled. The service is a sandboxed oneshot running
+`social_run.py`: `ProtectSystem=strict` keeps the host filesystem read-only
+(with `ReadOnlyPaths` listing `app_data.db` and `audit.db`), and
+`ReadWritePaths` restricts writes to the delivery ledger at
 `/var/lib/bristolbusbot/social/social.db`, rendered cards under
 `/var/lib/bristolbusbot/social/`, and its monitoring job record. The existing
 backup configuration already names the ledger path.
@@ -226,3 +236,13 @@ sudo -n /usr/local/sbin/bbb-deploy-control social-live-disable
 
 Instagram publishing remains a manual phone action. The ledger proves only
 that Slack received a draft; it never claims the image was posted to Instagram.
+
+## Threads candidate shadow report
+
+`threads_candidates.py` is a standalone, read-only script that reads
+successful Bluesky posts from `app_data.db` and reports which posts would have
+been selected for Threads (and why each row was accepted or skipped). It never
+calls Meta or writes to the bot database. Default rules require a minimum
+significance score of 7 (or overnight severe delays of 20+ minutes), a daily
+budget of 8 (hard ceiling 15), a 180-minute route cooldown and a 60-minute
+candidate lifetime.

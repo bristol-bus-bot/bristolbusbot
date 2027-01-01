@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { Settings } from 'luxon';
 import { AICommentary, GeminiRequestError } from '../dist/services/ai-commentary.js';
 import { observationIssue } from '../dist/services/story-brief.js';
-import { observationPost, reservePost } from '../dist/services/posting-fallback.js';
+import { observationPost } from '../dist/services/posting-fallback.js';
 export const digest = v => createHash('sha256').update(typeof v === 'string' ? v : JSON.stringify(v)).digest('hex');
 export function validateCases(input) {
     if (input.version !== 1 || !Array.isArray(input.cases) || !input.cases.length || input.cases.length > 200)
@@ -89,12 +89,12 @@ export async function replay(input, respond, { onCase = () => { }, model = 'reco
             }
             else {
                 // The fixture eligibility stands in for the publisher's final live recheck.
-                result.status = gate ? 'reserve_fallback' : 'observation_fallback';
-                result.post = gate ? reservePost(frozen) : observationPost(item.event);
-                result.subject = 'fallback';
+                result.status = gate ? 'no_post' : 'observation_fallback';
+                result.post = gate ? null : observationPost(item.event);
+                result.subject = gate ? 'none' : 'fallback';
             }
             result.repaired = result.calls.some(c => c.kind === 'repair');
-            if (!pending)
+            if (result.post)
                 ai.recordPublished(result.post, `audition:${item.id}`);
             results.push(result);
             await onCase(result, results);
@@ -126,6 +126,6 @@ export function comparisonPage(candidate, baseline) {
         throw new Error('Baseline uses a different fixture set');
     const previous = new Map((baseline?.results || []).map(r => [r.id, r]));
     const counts = run => JSON.stringify((run?.results || []).reduce((a, r) => ({ ...a, [r.status]: (a[r.status] || 0) + 1 }), {}));
-    const post = row => row ? `<p class="status">${esc(row.status)} · ${esc(row.subject)}${row.repaired ? ' · repaired' : ''}</p><p class="post">${esc(row.post || 'Awaiting model response')}</p><details><summary>Draft checks and verifier verdicts</summary><pre>${esc(JSON.stringify({ gate: row.gate, drafts: row.drafts }, null, 2))}</pre></details>` : '<p>No baseline recorded</p>';
+    const post = row => row ? `<p class="status">${esc(row.status)} · ${esc(row.subject)}${row.repaired ? ' · repaired' : ''}</p><p class="post">${esc(row.post || (row.status === 'no_post' ? 'No post' : 'Awaiting model response'))}</p><details><summary>Draft checks and verifier verdicts</summary><pre>${esc(JSON.stringify({ gate: row.gate, drafts: row.drafts }, null, 2))}</pre></details>` : '<p>No baseline recorded</p>';
     return `<!doctype html><html lang="en-GB"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'"><title>Busbot audition</title><style>body{font:16px/1.5 system-ui;background:#f4f3ee;color:#202a32;margin:0}main{max-width:1100px;margin:auto;padding:24px}.meta,.status{color:#526572;font-size:.9rem}article{background:white;border:1px solid #d4dce0;border-radius:12px;margin:20px 0;padding:20px}.pair{display:grid;grid-template-columns:1fr 1fr;gap:24px}.post{font-size:1.15rem}pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem;background:#eef2f4;padding:12px}summary{cursor:pointer}h3{font-size:1rem}@media(max-width:650px){.pair{grid-template-columns:1fr}main{padding:12px}}</style><main><h1>Bristol Bus Bot audition</h1><p>Fixed evidence, real writer checks, no publishing.</p><p class="meta">Model ${esc(candidate.model)} · Candidate ${esc(candidate.promptVersion)} · Baseline ${esc(baseline?.promptVersion || 'not recorded')}<br>Fixture ${esc(candidate.fixtureSha)}<br>Live calls this invocation: ${candidate.liveCallsThisRun || 0}; budget ledger total: ${candidate.ledgerCalls || 0}; cached responses replayed: ${candidate.replayedCalls || 0}.</p><p>Baseline: ${esc(counts(baseline))}<br>Candidate: ${esc(counts(candidate))}</p><p>Any scenario context is labelled. Fallbacks have no model verifier verdict. This tests writing, not live event selection or publication.</p>${candidate.results.map(r => `<article><h2>${esc(r.id)}</h2><p>${esc(r.evidence.provenance || '')}</p><div class="pair"><section><h3>Baseline</h3>${post(previous.get(r.id))}</section><section><h3>Candidate</h3>${post(r)}</section></div><details><summary>Frozen evidence and publication history</summary><pre>${esc(JSON.stringify({ evidence: r.evidence, history: r.historyBefore }, null, 2))}</pre></details></article>`).join('')}</main></html>`;
 }

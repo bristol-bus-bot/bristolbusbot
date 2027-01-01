@@ -16,13 +16,19 @@ keyed by operator, and the evidence says so. The approximate straight-line
 stop-to-garage distance must be at least DEPOT_STORY_MIN_KM (default 8; allowed
 5-200). Unknown garages, missing coordinates and low-confidence events are
 ineligible. The distance does not establish an unusual allocation, distance
-travelled, departure or return. New names need a hand mapping, never fuzzy
-matching.
+travelled, departure or return. Matching operator and garage combinations
+also attach a checked `depotFact` from `depot-facts.ts`. New names need a hand
+mapping, never fuzzy matching.
 
-Traffic subjects need a nearby road segment reported as moving slowly or very
-slowly, or, in the weekday rush hours (07:00-09:59 and 16:00-18:59 UK time),
-moving freely while the bus is at least 5 minutes late. The reading must be
-under 2 minutes old.
+Traffic subjects require a reading at most 2 minutes old (inclusive) on a
+nearby road segment that is:
+- moving slowly or very slowly (any time);
+- moving "a little slower than on a clear road" while the bus is at least
+  3 minutes late (any time); or
+- moving freely while the bus is at least 5 minutes late during daytime
+  (`07:00`–`18:59` UK time, any day).
 
-No paid model audition was run. Deterministic tests cover mapping, evidence scope,
-missing inputs and observed weather descriptions; live wording remains to assess.
+Deterministic tests cover mapping, evidence scope, missing inputs and observed
+weather descriptions. The recorded 74-call audition baseline in
+`tests/fixtures/audition/baseline.json` includes weather, depot and traffic
+cases.

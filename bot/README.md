@@ -1,9 +1,9 @@
 # Bristol Bus Bot
 
 The TypeScript social-media component of bristolbusbot. In production it reads
-corroborated, observed delay events from the shared collector's `live.db`,
-selects a suitable event, generates commentary, and posts as
-`@bristolbusbot.live` on Bluesky.
+delayed, early and punctual events plus current vehicle snapshots from the
+shared collector's `live.db`, selects a suitable event, generates commentary,
+and posts as `@bristolbusbot.live` on Bluesky.
 
 It does not own live-data polling or timetable matching. Those belong to
 `../collector/`.
@@ -25,8 +25,13 @@ Important production settings are:
 TEST_MODE=false
 INGEST_MODE=events
 LIVE_DB_PATH=/var/lib/bristolbusbot/collector/live.db
+TIMETABLE_DB_PATH=/var/lib/bristolbusbot/pipeline/timetable.db
+APP_DATA_DB_PATH=/var/lib/bristolbusbot/bot/app_data.db
 PORT=3010
+ENABLE_FILE_LOGS=false
+API_AUTH_TOKEN=<generated bearer token>
 BSKY_HANDLE=bristolbusbot.live
+BSKY_APP_PASSWORD=<app password>
 EDITORIAL_CONTEXT_PATH=/var/lib/bristolbusbot-editorial/editorial-context.json
 EDITORIAL_USAGE_PATH=/var/lib/bristolbusbot/bot/editorial-usage.json
 BBB_FLEET_JSON=/var/lib/bristolbusbot/enrichment/fbribuses.json
@@ -35,6 +40,15 @@ BBB_ENRICHMENT_JSON=/var/lib/bristolbusbot/enrichment/stop_enrichment.json
 BBB_LOCAL_FLAVOUR_JSON=/var/lib/bristolbusbot/enrichment/local_flavour.json
 BBB_ROUTE_DETAILS_JSON=/var/lib/bristolbusbot/enrichment/route_details.json
 ```
+
+Key AI and optional feature settings include `AI_MODEL` (default
+`gemini-3.6-flash`), `AI_VERIFIER_MODEL`, `AI_PROVIDER` (`gemini` or
+`agent-platform`, with `AGENT_PLATFORM_PROJECT` and `AGENT_PLATFORM_LOCATION`),
+`RARE_WORKING_SHADOW=true` (enabled in the systemd unit),
+`AUDIT_INTEGRATION_PATH`, `BBB_TIMETABLE_FIT_POSTS=true` (with
+`AUDIT_SEGMENTS_DIR`, enabling timetable-fit posts for buses at least 5 minutes
+late on tight stretches) and `BBB_RARE_WORKING_POSTS=true` (enabling up to two
+deterministic visitor posts a day).
 
 ## Bluesky session
 
@@ -49,8 +63,12 @@ post that reached Bluesky is not published twice. The session file holds live
 tokens: it is written atomically with mode 0600 and is ignored by Git. Delete it
 (and restart) to force a fresh login, for example after revoking the app password.
 
-Test mode never contacts Bluesky, so it does not exercise this code. Test it
-against a separate test account, never the live one.
+`TEST_MODE=true` suppresses posting, but if `BSKY_HANDLE` and
+`BSKY_APP_PASSWORD` are set in `.env`, background follower refreshes and
+recent-post lookups still authenticate with and read from Bluesky. Leave
+Bluesky credentials blank for completely offline local runs, or use
+`node scripts/bluesky-smoke.mjs` against a separate test account, never the
+live one.
 
 ## Post subject cycle
 
@@ -60,11 +78,23 @@ Posts rotate through an eight-slot cycle. The default is
 `wider` is the facts turn: a checked fact is offered whenever one applies.
 `wider?` is a second facts turn, used only when at least 20 facts apply to
 the bus's area; otherwise it is a timing post. Unavailable material falls back
-to another subject, never the same one twice in a row.
+to another subject; non-service subjects never repeat back-to-back, while
+`service` is the ultimate fallback and can repeat consecutively (and
+consecutive posts may cover different vehicle aspects).
 
 Change it without a code change by setting `BBB_SUBJECT_CYCLE` in
 `/etc/bristolbusbot/bot.env` (comma-separated, 4 to 16 slots, at least one
 `service`) and restarting the bot. An invalid value is ignored with a warning.
+
+When `AI_MODEL` is `gemini-3.6-flash`, the base posting interval automatically
+steps down from 20 to 30 minutes on 1 January 2027 (UK time). Ingest and
+periodic posting pause on Christmas Day, with fixed 08:00 UK holiday greetings
+on 25 and 26 December (tracked in `holiday-posts.json`).
+
+When no bus has a usable, current reading, the bot posts nothing that cycle
+and logs `[POSTING_SKIPPED]` with the reason. It never fills the gap with
+stock lines. This includes days when the timetable has no journeys to measure
+buses against.
 
 ## Production
 
@@ -90,7 +120,10 @@ and [current pricing](https://docs.tomtom.com/pricing). Set `TRAFFIC_ENABLED=fal
 and restart the bot to disable it without affecting other posting subjects.
 
 - Current release: `~/bristolbusbot/current/bot` on the Pi
-- Durable state: `/var/lib/bristolbusbot/bot/app_data.db`
+- Durable state: `/var/lib/bristolbusbot/bot/app_data.db` (plus
+  `event-cursor.json` / `EVENT_CURSOR_PATH`, `holiday-posts.json`,
+  `${EDITORIAL_USAGE_PATH}.daily-counters.json` and
+  `${EDITORIAL_USAGE_PATH}.training.jsonl`)
 - Durable enrichment: `/var/lib/bristolbusbot/enrichment/*.json`
 - systemd unit: `bbb-bot.service`
 - API: `127.0.0.1:3010`
@@ -121,4 +154,4 @@ News items are added by hand to `data/editorial-context.json` in a PR (the
 automatic news-proposal workflow was removed in Nov 2026: none of its proposals
 were approved). Merging approves the exact wording. The Pi checks merged content
 on `main`, validates it again and accepts it only if the restarted bot reports
-the exact promoted SHA-256. See `deploy/README.md`.
+the exact promoted SHA-256. See `../deploy/README.md`.
