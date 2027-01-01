@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import hashlib
 import io
 import json
@@ -18,7 +18,8 @@ import xml.etree.ElementTree as ET
 import zipfile
 from functools import lru_cache
 
-from frequency_changes import england_wales_bank_holidays
+from frequency_changes import (easter_sunday, england_wales_bank_holidays, last_weekday,
+                               nth_weekday, substitute_christmas_days)
 import txc_parser as txc
 
 WEEKDAYS = ('monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday')
@@ -75,6 +76,91 @@ def ordinary_operating_day(profile_xml: bytes, day: date) -> bool:
         return day not in blocked
     except (ET.ParseError, ValueError, KeyError):
         return False
+
+
+@lru_cache(maxsize=256)
+def holiday_dates(year: int) -> dict[str, date]:
+    """The date each supported TransXChange holiday name falls on in ``year``.
+
+    The ``...Holiday`` names are the substitute days. They only differ from the
+    day itself when it falls on a weekend, so they are left out otherwise and
+    can neither prove nor contradict the day itself.
+    """
+    easter = easter_sunday(year)
+    dates = {
+        'NewYearsDay': date(year, 1, 1),
+        'GoodFriday': easter - timedelta(days=2),
+        'EasterMonday': easter + timedelta(days=1),
+        'MayDay': nth_weekday(year, 5, 0, 1),
+        'SpringBank': last_weekday(year, 5, 0),
+        'LateSummerBankHolidayNotScotland': last_weekday(year, 8, 0),
+        'ChristmasEve': date(year, 12, 24),
+        'ChristmasDay': date(year, 12, 25),
+        'BoxingDay': date(year, 12, 26),
+        'NewYearsEve': date(year, 12, 31),
+    }
+    christmas, boxing = substitute_christmas_days(year)
+    substitutes = {'ChristmasDay': christmas, 'BoxingDay': boxing}
+    for day, name in england_wales_bank_holidays(year).items():
+        if name.startswith("New Year's Day"):
+            substitutes['NewYearsDay'] = day
+    for name, day in substitutes.items():
+        if day != dates[name]:
+            dates[name + 'Holiday'] = day
+    return dates
+
+
+@lru_cache(maxsize=8192)
+def holiday_operating_day(profile_xml: bytes, day: date) -> bool | None:
+    """What a journey's own source says about a named holiday.
+
+    True only when the profile names this exact holiday (or date) as a day of
+    operation and nowhere says the opposite; False for the reverse. None means
+    the source does not settle it: an ordinary day, a holiday it does not
+    mention, a contradiction, or any rule this evaluator does not support. An
+    ordinary weekday pattern alone is never evidence for a holiday.
+    """
+    try:
+        document = ET.fromstring(b'<Evidence>' + profile_xml + b'</Evidence>')
+        if not len(document) or document[0].tag != 'OperatingProfile' or any(
+                item.tag != 'ServicedOrganisation' for item in list(document)[1:]):
+            return None
+        root = document[0]
+        if any(e.tag not in {'RegularDayType', 'BankHolidayOperation'} for e in root):
+            return None
+        if len(root.findall('BankHolidayOperation')) != 1:
+            return None
+        bank = root.find('BankHolidayOperation')
+        parts = [e.tag for e in bank]
+        if len(parts) != len(set(parts)) or any(
+                tag not in {'DaysOfOperation', 'DaysOfNonOperation'} for tag in parts):
+            return None
+        dates = holiday_dates(day.year)
+        said = set()
+        for part in bank:
+            for rule in part:
+                if rule.tag == 'OtherPublicHoliday':
+                    if any(e.tag not in {'Description', 'Date'} for e in rule) or len(
+                            rule.findall('Date')) != 1:
+                        return None
+                    named = date.fromisoformat(rule.findtext('Date', ''))
+                elif rule.tag in HOLIDAYS and not len(rule):
+                    named = dates.get(rule.tag)
+                else:
+                    return None
+                if named == day:
+                    said.add(part.tag)
+        if len(said) != 1:
+            return None
+        return said == {'DaysOfOperation'}
+    except (ET.ParseError, ValueError, KeyError):
+        return None
+
+
+def proven_operating_day(profile_xml: bytes, day: date) -> bool:
+    """A simple ordinary day, or a holiday the source names as operating."""
+    return (ordinary_operating_day(profile_xml, day)
+            or holiday_operating_day(profile_xml, day) is True)
 
 
 def _time(delta) -> str:
@@ -173,7 +259,7 @@ def witnesses_for(day: date, candidates: list[Evidence], editions: dict) -> list
         if item.end is not None and day > item.end:
             continue
         active.append(item)
-    if not active or any(not ordinary_operating_day(item.profile, day) for item in active):
+    if not active or any(not proven_operating_day(item.profile, day) for item in active):
         return []
     return active
 
