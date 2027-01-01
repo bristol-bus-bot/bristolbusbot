@@ -141,3 +141,33 @@ def test_main_returns_nonzero_and_cleans_staging_on_unsafe_next_url(tmp_path, mo
     assert len(fake_session.requested_urls) == 1
     assert not destination.with_name(
         f".{destination.name}.new-{first_txc.os.getpid()}").exists()
+
+
+@pytest.mark.parametrize("bad_attempts,expected", [(1, 0), (2, 0), (3, 1)])
+def test_a_broken_dataset_is_retried_after_the_others(tmp_path, monkeypatch, capsys, bad_attempts, expected):
+    destination = tmp_path / "first-txc"
+    monkeypatch.setattr(first_txc, "API_KEY", "secret-key")
+    monkeypatch.setattr(first_txc, "OUT_DIR", destination)
+    monkeypatch.setattr(first_txc, "list_datasets", lambda _session: [{"id": 10}, {"id": 20}])
+    pauses: list[int] = []
+    monkeypatch.setattr(first_txc.time, "sleep", pauses.append)
+    order: list[str] = []
+
+    def fake_download(_session, _url, output):
+        order.append(output.stem)
+        if output.stem == "fbri_10" and order.count("fbri_10") <= bad_attempts:
+            raise RuntimeError("download failed after 3 attempts: BadZipFile")
+        with zipfile.ZipFile(output, "w") as archive:
+            archive.writestr("source.xml", "<TransXChange />")
+        return output.stat().st_size
+
+    monkeypatch.setattr(first_txc, "download_archive", fake_download)
+
+    assert first_txc.main() == expected
+    assert order == ["fbri_10", "fbri_20"] + ["fbri_10"] * min(bad_attempts, 2)
+    assert pauses == [30, 120][:bad_attempts]
+    if expected:
+        assert not destination.exists()
+        assert "Still failing: 10" in capsys.readouterr().out
+    else:
+        assert sorted(path.name for path in destination.iterdir()) == ["fbri_10.zip", "fbri_20.zip"]
