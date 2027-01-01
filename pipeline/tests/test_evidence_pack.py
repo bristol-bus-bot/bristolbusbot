@@ -166,12 +166,88 @@ def test_area_routes_are_ordered_and_small_samples_are_explicit(tmp_path):
     payload = report(connection)
 
     rows = payload["routes"]["rows"]
-    assert [row["route"] for row in rows] == ["43", "42"]
-    assert rows[0]["readings"] == 364
+    assert [row["route"] for row in rows] == ["42", "43"]
+    assert rows[1]["readings"] == 364
     assert all(row["thin_sample"] is False for row in rows)
     assert payload["routes"]["complete_period"] is True
-    assert rows[0]["display"] == "43 (First Bristol)"
-    assert "First Bristol route 43" in payload["questions"][1]
+    assert rows[1]["display"] == "43 (First Bristol)"
+    assert not any(row["rankable"] for row in rows)
+    assert "no sufficiently supported" in payload["questions"][1]
+    assert "Coverage unknown" in evidence_pack.render_html(payload)
+
+
+@pytest.mark.parametrize("kind", ["area", "ward", "routes"])
+@pytest.mark.parametrize("readings,minimum", [(199, 200), (200, 200), (201, 200), (201, 250)])
+def test_route_floor_survives_qualification(tmp_path, kind, readings, minimum):
+    start, end = date(2026, 5, 1), date(2026, 5, 2)
+    db = database(tmp_path / "audit.db", start=start, end=end)
+    geo = "South Gloucestershire"
+    if kind == "routes":
+        db.execute("UPDATE daily_route_summary SET operator='FBRI'")
+        db.execute("UPDATE daily_sample_support SET operator='FBRI' WHERE scope='route'")
+        scope, operator, key = evidence_pack.Scope(kind, ("43",)), "FBRI", "43"
+    else:
+        db.execute("UPDATE daily_geo_summary SET geo_type=?", (kind,))
+        db.execute("UPDATE daily_geo_route_summary SET geo_type=?", (kind,))
+        db.execute("UPDATE daily_sample_support SET scope=replace(scope,'area',?)", (kind,))
+        scope, operator, key = evidence_pack.Scope(kind, (geo,)), "ALL", json.dumps([geo, "43"])
+    for day, count in [("20260501", 100), ("20260502", readings - 100)]:
+        for table in ("daily_geo_route_summary", "daily_route_summary"):
+            db.execute(f"UPDATE {table} SET readings_in_gate=?,on_time=50 "
+                       "WHERE service_date=? AND route='43'", (count, day))
+        support = dict(readings=count, on_time=50, journeys=count, squared_weights=count)
+        db.execute("UPDATE daily_sample_support SET support_json=? "
+                   "WHERE operator='FBRI' AND scope_key=? AND service_date=?",
+                   (json.dumps(support), key, day))
+    result = evidence_pack.route_summaries(db, scope, operator, start, end, minimum)
+    row = next(item for item in result["rows"] if item["route"] == "43")
+    assert row["readings"] == readings
+    assert row["below_minimum"] == row["thin_sample"] == (readings < minimum)
+    assert row["qualification"]["reasons"] == ["coverage_unverified"]
+    assert not row["rankable"]
+    assert evidence_pack._route_confidence(row) == (
+        "Below minimum" if readings < minimum else "Coverage unknown")
+
+
+def test_only_verified_full_period_results_can_be_ranked(tmp_path):
+    from sample_rules import qualification
+    payload = report(database(tmp_path / "audit.db"))
+    row = payload["routes"]["rows"][0]
+    support = dict(readings=300, journeys=300, on_time=150, squared_weights=300, service_days=2)
+    for changes, expected in [
+        ({"service_days": 1}, "One day only"),
+        ({"journeys": 10, "squared_weights": 9000}, "Wide range"),
+        ({"inconsistent_journeys": 1, "ambiguous_readings": 1}, "Uncertain order"),
+        ({}, "Usable sample"),
+    ]:
+        row["qualification"] = qualification({**support, **changes}, coverage_verified=True)
+        evidence_pack._assess_route(row, True)
+        assert evidence_pack._route_confidence(row) == expected
+        assert row["rankable"] == (expected == "Usable sample")
+    assert "First Bristol route 42" in evidence_pack.suggested_questions(payload)[1]
+    evidence_pack._assess_route(row, False)
+    assert not row["rankable"]
+    row["below_minimum"] = True
+    evidence_pack._assess_route(row, True)
+    assert not row["rankable"]
+    assert "no sufficiently supported" in evidence_pack.suggested_questions(payload)[1]
+
+
+def test_historic_support_missing_and_custom_floor_are_visible(tmp_path):
+    db = database(tmp_path / "audit.db")
+    db.execute("DELETE FROM daily_sample_support WHERE scope='area_route' AND scope_key LIKE '%43%'")
+    payload = evidence_pack.build_report(
+        db, evidence_pack.Scope("area", ("South Gloucestershire",)), "ALL",
+        date(2026, 9, 18), 3, None, 600, None, evidence_pack.PUBLIC_BASE_URL)
+    output = evidence_pack.write_pack(payload, tmp_path / "packs")
+    rows = json.loads((output / "data.json").read_text(encoding="utf-8"))["routes"]["rows"]
+    assert rows[1]["on_time_pct"] is None
+    assert rows[1]["qualification"]["reasons"] == ["sample_support_unavailable"]
+    assert all(not row["rankable"] for row in rows)
+    for text in ((output / "index.html").read_text(encoding="utf-8"),
+                 PdfReader(output / "briefing.pdf").pages[0].extract_text()):
+        assert "Below minimum" in text and "Unavailable" in text
+        assert "600 readings" in text
 
 
 def test_partly_covered_route_is_not_used_as_a_full_period_result(tmp_path):

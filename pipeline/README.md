@@ -153,12 +153,13 @@ database. Percentages are recalculated from summed readings and on-time counts,
 not averaged from daily percentages. The command refuses a headline whose
 first or last evidence falls more than 14 days inside the selected period; use
 a shorter complete window instead of presenting partial history under a longer
-date label. Route sample qualification uses the audit's journey-cluster rules
-(`sample_rules.py`), which overwrite the earlier 200-reading
-`--minimum-route-readings` check (that flag is recorded in metadata only, and
-because route rows do not pass `coverage_verified`, routes currently report as
-indicative rather than supported). Area/ward route evidence
-is stored daily in `daily_geo_route_summary`; older days are filled only by the
+date label. A route can be ranked or singled out in a question only when it meets
+`--minimum-route-readings` (default 200), has full-period evidence and passes
+the journey-cluster rules in `sample_rules.py`. The stored observations do not
+verify scheduled coverage, so the pack currently lists unranked services by
+operator and route. Missing support withholds the percentage. The JSON keeps
+the reading threshold, qualification reasons and ranking eligibility separate.
+Area/ward route evidence is stored daily in `daily_geo_route_summary`; older days are filled only by the
 scheduled rollup's bounded backfill, never by hand. The pack labels a partially
 backfilled route table instead of implying it covers the whole headline period.
 It also keeps operator identity beside each route number and labels a route as
