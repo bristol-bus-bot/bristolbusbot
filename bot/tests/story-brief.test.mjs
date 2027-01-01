@@ -9,7 +9,7 @@ import { buildStoryPrompt, observationIssue, latestStoryEvents, factualStoryIssu
 import { EventReader } from '../dist/ingest/event-reader.js';
 import { SocialMediaManager } from '../dist/services/social-media.js';
 import { AICommentary } from '../dist/services/ai-commentary.js';
-import { observationPost, reservePost } from '../dist/services/posting-fallback.js';
+import { observationPost } from '../dist/services/posting-fallback.js';
 import { availableSubjects } from '../dist/services/story-subject.js';
 
 const now = Date.parse('2026-09-13T12:00:00Z');
@@ -144,15 +144,13 @@ test('rejected AI drafts publish a factual observation with direction and status
   assert.match(h.delivered[0].text, /^The outbound 42 was 8 minutes late at Two Mile Hill\.$/);
 });
 
-test('a changed observation during writing uses reserve prose without a fake bus event', async () => {
+test('a changed observation during writing publishes nothing', async () => {
   const h = socialHarness();
   let current = true;
   h.manager.setObservationValidator(() => current);
   h.manager.setAICommentary({ generatePost: async () => { current = false; return 'A draft.'; } });
   await h.manager.processEventCollector();
-  assert.equal(h.publications(), 1);
-  assert.equal(h.delivered[0].event, null);
-  assert.doesNotMatch(h.delivered[0].text, /Two Mile Hill|A draft/);
+  assert.equal(h.publications(), 0);
 });
 
 test('bus movement during writing keeps the verified recent observation and final publication accepts it', async () => {
@@ -183,37 +181,39 @@ test('expired observations cannot use the movement allowance', async () => {
     return 'An expired draft.';
   } });
   await h.manager.processEventCollector();
-  assert.equal(h.delivered.length, 1);
-  assert.equal(h.delivered[0].event, null);
-  assert.notEqual(h.delivered[0].text, 'An expired draft.');
+  assert.deepEqual(h.delivered, []);
 });
 
-test('last-instant failed publication check sends one reserve and never the rejected observation', async () => {
+test('last-instant failed publication check sends nothing in its place', async () => {
   const h = socialHarness();
   const attempts = [];
   h.manager.postUpdate = async (text, event) => {
     attempts.push({ text, event });
-    return attempts.length === 1 ? { bluesky: false, stale: true } : { bluesky: true };
+    return { bluesky: false, stale: true };
   };
   await h.manager.processEventCollector();
-  assert.equal(attempts.length, 2);
-  assert.equal(attempts[1].event, null);
+  assert.equal(attempts.length, 1);
+  assert.ok(attempts[0].event);
 });
 
-test('empty collector publishes and fresh snapshots can supply an on-time story', async () => {
+test('no bus means no post, and fresh snapshots can supply an on-time story', async () => {
   const empty = socialHarness([]);
   await empty.manager.processEventCollector();
-  assert.equal(empty.publications(), 1);
-  assert.equal(empty.delivered[0].event, null);
+  assert.equal(empty.publications(), 0);
   const normal = socialHarness([]);
   normal.manager.setStoryProvider(() => [{ ...freshEvent(), eventType: 'punctual', delayMinutes: 0 }]);
   await normal.manager.processEventCollector();
   assert.match(normal.delivered[0].text, /was on time/);
 });
 
-test('reserve posts fit the platform and differ between consecutive cycles', () => {
-  for (let i = 0; i < 12; i++) assert.ok(reservePost(i * 1200000).length <= 300);
-  assert.notEqual(reservePost(now), reservePost(now + 1200000,[{text:reservePost(now),publishedAt:new Date(now).toISOString()}]));
+test('a failed posting cycle publishes nothing', async () => {
+  const h = socialHarness();
+  h.state.getAndClearBusEvents = () => { throw new Error('broken'); };
+  await h.manager.processEventCollector();
+  assert.equal(h.publications(), 0);
+});
+
+test('the factual observation names the route, direction, timing and stop', () => {
   assert.match(observationPost(event), /The outbound 42 was 8 minutes late/);
 });
 

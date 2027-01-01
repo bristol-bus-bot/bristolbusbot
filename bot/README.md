@@ -91,6 +91,11 @@ steps down from 20 to 30 minutes on 1 January 2027 (UK time). Ingest and
 periodic posting pause on Christmas Day, with fixed 08:00 UK holiday greetings
 on 25 and 26 December (tracked in `holiday-posts.json`).
 
+When no bus has a usable, current reading, the bot posts nothing that cycle
+and logs `[POSTING_SKIPPED]` with the reason. It never fills the gap with
+stock lines. This includes days when the timetable has no journeys to measure
+buses against.
+
 ## Production
 
 Optional traffic commentary uses TomTom Flow Segment Data. Set `TOMTOM_API_KEY`

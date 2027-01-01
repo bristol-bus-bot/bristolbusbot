@@ -38,12 +38,12 @@ test('verifier rejection repairs once, repeated rejection uses factual fallback'
     assert.equal(run.results[0].status, 'observation_fallback');
     assert.match(run.results[0].post, /was 8 minutes late/);
 });
-test('stale evidence uses reserve with no model call; unavailable response stops sequential history', async () => {
+test('stale evidence gives no post and no model call; unavailable response stops sequential history', async () => {
     let calls = 0;
     const run = await replay(cases({ ...event, timestamp: '2026-09-25T10:00:00Z' }, event, event), async () => { calls++; return null; });
-    assert.equal(run.results[0].status, 'reserve_fallback');
+    assert.equal(run.results[0].status, 'no_post');
     assert.equal(run.results[1].status, 'awaiting_response');
-    assert.equal(run.results[1].historyBefore.publishedCount, 1);
+    assert.equal(run.results[1].historyBefore.publishedCount, 0);
     assert.equal(run.results.length, 2);
     assert.equal(calls, 1);
     assert.equal(run.complete, false);
