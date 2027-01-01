@@ -432,7 +432,7 @@ def route_summaries(
             "readings": readings,
             "on_time": on_time,
             "on_time_pct": round(100.0 * on_time / readings, 1) if readings else None,
-            "thin_sample": readings < min_readings,
+            "below_minimum": readings < min_readings,
             "first_date": iso_compact(row["first_date"]),
             "last_date": iso_compact(row["last_date"]),
             "partial_period": (
@@ -461,21 +461,26 @@ def route_summaries(
         ):
             evidence_days.add(day[0])
             route_days.append(day[0])
-        q=qualify_row(connection,route_days,row['source_operator'],output[-1],
-                      scope.kind+'_route' if scope.kind in ('area','ward') else 'route',
-                      json.dumps([scope.values[0],row['route']]) if scope.kind in ('area','ward') else row['route'])
-        output[-1]['thin_sample'] = (q['status']=='unavailable' or
-                                    'wide_sampling_range' in q['reasons'])
-    output.sort(key=lambda item: (
-        item["on_time_pct"] is None,
-        item["on_time_pct"] if item["on_time_pct"] is not None else 999,
-        -item["readings"], item["operator"], item["route"],
-    ))
+        geographic = scope.kind in ("area", "ward")
+        qualify_row(
+            connection, route_days, row["source_operator"], output[-1],
+            scope.kind + "_route" if geographic else "route",
+            json.dumps([scope.values[0], row["route"]]) if geographic else row["route"],
+        )
     share = len(evidence_days) / headline_days if headline_days else 0
+    complete = share >= MIN_ROUTE_EVIDENCE_DAY_SHARE
+    for item in output:
+        _assess_route(item, complete)
+    # Never select the least punctual indicative routes for a short table.
+    output.sort(key=lambda item: (
+        not item["rankable"],
+        item["on_time_pct"] if item["rankable"] else 0,
+        item["operator"], item["route"],
+    ))
     return {
         "available": bool(output),
         "reason": None if output else "no route readings in this period",
-        "complete_period": share >= MIN_ROUTE_EVIDENCE_DAY_SHARE,
+        "complete_period": complete,
         "evidence_days": len(evidence_days),
         "headline_days": headline_days,
         "day_share_pct": round(share * 100.0, 1) if headline_days else None,
@@ -573,8 +578,7 @@ def suggested_questions(report: dict) -> list[str]:
     questions = [first_question]
     eligible = [
         row for row in report["routes"]["rows"]
-        if not row["thin_sample"] and not row["partial_period"]
-        and row["on_time_pct"] is not None
+        if row["rankable"]
     ]
     if eligible:
         worst = eligible[0]
@@ -802,12 +806,40 @@ def _change_summary(report: dict) -> str:
     return f"{text} compared with the preceding {report['months']}-month period"
 
 
+def _assess_route(row: dict, complete: bool) -> None:
+    """Keep the pack's reading floor separate from journey-level support."""
+    q = row["qualification"]
+    row["thin_sample"] = (row["below_minimum"] or q["status"] == "unavailable"
+                          or "wide_sampling_range" in q["reasons"])
+    row["rankable"] = (complete and not row["partial_period"] and not row["thin_sample"]
+                       and q["status"] == "supported" and row["on_time_pct"] is not None)
+
+
 def _route_confidence(row: dict) -> str:
+    q = row["qualification"]
+    if q["status"] == "unavailable":
+        return "Unavailable"
     if row["partial_period"]:
         return "Partial period"
-    if row["thin_sample"] or row.get('qualification',{}).get('status') != 'supported':
-        return "Indicative"
-    return "Usable sample"
+    if row["below_minimum"]:
+        return "Below minimum"
+    if row["rankable"]:
+        return "Usable sample"
+    for reason, label in (
+        ("wide_sampling_range", "Wide range"),
+        ("single_service_day", "One day only"),
+        ("inconsistent_journey_order", "Uncertain order"),
+        ("coverage_unverified", "Coverage unknown"),
+    ):
+        if reason in q["reasons"]:
+            return label
+    return "Indicative"
+
+
+def _route_note(report: dict) -> str:
+    minimum = report["routes"]["minimum_readings"]
+    return (f"Ranking needs at least {minimum:,} readings, full-period evidence and "
+            "verified coverage. Unranked services follow in operator and route order.")
 
 
 def render_html(report: dict) -> str:
@@ -918,7 +950,7 @@ ol.questions{{padding-left:1.35rem}} ol.questions li{{margin:0 0 1rem;padding-le
 {comparison_warning}
 <h2>Month by month</h2><table><thead><tr><th>Month</th><th>On time</th><th>Readings</th><th>Days</th></tr></thead><tbody>{monthly_rows}</tbody></table>
 <h2>Routes seen in this area</h2>{route_warning}<table><thead><tr><th>Service</th><th>On time</th><th>Readings</th><th>Confidence</th></tr></thead><tbody>{route_table}</tbody></table>
-<p class="note">Routes are ordered by observed on-time percentage. Sample qualification counts journeys, precision, period coverage and unresolved evidence limitations.</p>
+<p class="note">{e(_route_note(report))}</p>
 <h2>Registered timetable changes</h2>{frequency_html}
 <h2>Three questions to take into the meeting</h2><ol class="questions">{questions}</ol>
 <h2>What these figures do not prove</h2><ul>{limitations}</ul>
@@ -1121,9 +1153,7 @@ def render_pdf(report: dict, output: Path) -> None:
     routes.setStyle(_pdf_table_style(colors, ink, paper, line))
     story.extend([
         routes,
-        Paragraph(
-            "Five lowest observed results shown. Qualification accounts for "
-            "journeys, sampling precision and unresolved evidence limitations.", small),
+        Paragraph(_route_note(report), small),
         Paragraph("Registered timetable changes", heading),
     ])
     frequency = report["frequency"]
