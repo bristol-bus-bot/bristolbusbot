@@ -170,17 +170,30 @@ def script():
 
 @lru_cache(maxsize=1)
 def _directions():
+    return _read_directions(Path(__file__).resolve().parents[1] / "data/stop_bearings.json")
+
+
+def _read_directions(path: Path) -> dict[str, str]:
     labels = {
         "N": "Northbound", "NE": "North-eastbound", "E": "Eastbound", "SE": "South-eastbound",
         "S": "Southbound", "SW": "South-westbound", "W": "Westbound", "NW": "North-westbound",
     }
-    path = Path(__file__).resolve().parents[1] / "data/stop_bearings.json"
     try:
         groups = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
-    return {code: labels[bearing] for bearing, codes in groups.items()
-            if bearing in labels for code in codes}
+    if not isinstance(groups, dict):
+        return {}
+    directions = {}
+    for bearing, codes in groups.items():
+        if bearing not in labels or not isinstance(codes, list):
+            continue
+        for code in codes:
+            if isinstance(code, str) and code.strip():
+                previous = directions.setdefault(code, labels[bearing])
+                if previous != labels[bearing]:
+                    directions[code] = ""
+    return directions
 
 
 @bp.get("/stops")

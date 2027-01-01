@@ -26,7 +26,7 @@ dev = [
 include = ["app*"]
 
 [tool.setuptools.package-data]
-app = ["data/*.geojson"]
+app = ["data/*.geojson", "data/stop_bearings.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
