@@ -1,0 +1,11 @@
+[Unit]
+Description=Check for missing bus timings every five minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=5min
+AccuracySec=15s
+Unit=bbb-timing-watch.service
+
+[Install]
+WantedBy=timers.target
