@@ -42,18 +42,18 @@ bridge from `@maplibre/maplibre-gl-leaflet`. ISC licence, retained in `LICENSE`.
 
 ## Fonts
 
-### Overpass
+### Google Sans Flex, Google Sans Code and Bitcount Grid Double
 
-Self-hosted variable WOFF2 in `site/static/fonts/` and a subset in
-`audit-site/fonts/`. Licensed under the SIL Open Font License 1.1.
+Self-hosted variable WOFF2 subsets in `site/static/fonts/`, plus matching
+decompressed TTF copies in `social/fonts/`. All three fonts are licensed under
+the SIL Open Font License 1.1; copyright notices and the full licence text are
+in `site/static/fonts/LICENSES.txt`.
 
-### JetBrains Mono
+### Overpass and JetBrains Mono
 
-Self-hosted variable WOFF2 in `site/static/fonts/` and a subset in
-`audit-site/fonts/`. © JetBrains, licensed under the SIL Open Font
-License 1.1.
-
-Licence texts for both fonts are in `site/static/fonts/LICENSES.txt`.
+Self-hosted Latin WOFF2 subsets in `audit-site/fonts/` (published to
+`weca-bus-audit/docs/fonts/`). Both fonts are licensed under the SIL Open Font
+License 1.1 (Overpass copyright Red Hat, JetBrains Mono copyright JetBrains).
 
 ## Data used by the code
 
@@ -63,20 +63,32 @@ Full attributions in `ATTRIBUTION.md`; in summary:
   locations and disruptions. Open Government Licence v3.0.
 - **Traveline National Dataset (TNDS)**: supplementary timetables. OGL.
 - **NaPTAN**: bus stop locations and codes. OGL v3.0.
-- **Bristol City Council, Bristol Bus Stops**: local stop-name and facility
-  enrichment. Open Government Licence.
-- **ONS Open Geography Portal**: ward and unitary-authority boundaries,
-  fetched by `pipeline/download_weca_boundary.py`. OGL v3.0; contains
-  OS data © Crown copyright and database right.
+- **OpenStreetMap contributors**: depot boundary polygons in
+  `site/app/data/depot_boundaries.geojson` (with maintainer adjustments).
+  Licensed under ODbL 1.0.
+- **Bristol City Council, Bristol Bus Stops**: local stop-name, street,
+  locality and authority enrichment. Open Government Licence.
+- **ONS Open Geography Portal**: unitary-authority boundaries (fetched by
+  `pipeline/download_weca_boundary.py`) and electoral ward boundaries (fetched
+  by `pipeline/geocode_stops.py` and `deploy/locality_candidate_stage.py`).
+  OGL v3.0; contains OS data © Crown copyright and database right.
 - **bustimes.org**: community-maintained fleet data (vehicle models,
-  liveries, registrations), fetched at runtime, cached locally outside Git,
-  and displayed with attribution and links back. The raw vehicle dataset is
-  not redistributed in this repository.
+  liveries, registrations), refreshed on a weekly schedule by
+  `pipeline/update_fleet_data.py`, cached locally outside Git, and displayed
+  with attribution and links back. The raw vehicle dataset is not
+  redistributed in this repository.
 
 ## Services
 
 - **CARTO** supplies vector map tiles, styles, sprites and label glyphs
   (with image tiles as a compatibility fallback) to visitors' browsers (the one
   intentional third-party browser dependency; see `site/README.md`).
-- **Bluesky** public APIs for bot posting and post display.
+- **Bluesky** ATProto API for `bot/` posting and account lookups, and public
+  AppView API for post verification in `social/curation.py`. The live website
+  reads recent bot posts from the bot's local loopback API rather than calling
+  Bluesky directly.
 - **OpenWeather** for weather context in bot commentary.
+- **TomTom** for optional Traffic Flow Segment Data road-condition context in
+  bot commentary.
+- **Google Gemini API / Agent Platform** for bot commentary generation and
+  automated nightly bus-description generation.

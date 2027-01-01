@@ -81,6 +81,7 @@ function integratedHarness(statePath) {
     },
   };
   manager.setStoryProvider(() => []);
+  manager.setObservationValidator(() => true);
 
   const schedule = new HolidaySchedule(path, {
     startMonitoring: () => {
@@ -140,6 +141,7 @@ test('Christmas Day pauses monitoring and periodic posting, drains events, and p
   // Crossing midnight into Boxing Day resumes both monitoring and normal posting.
   await h.schedule.tick(uk('2026-12-26T00:00'));
   assert.deepEqual(h.log, ['start', 'stop', 'start']);
+  h.appState.addBusEvents([makeEvent(3)]);
   await h.manager.processEventCollector();
   assert.equal(h.published.length, 2, 'periodic posting resumes on Boxing Day');
 });
@@ -150,6 +152,7 @@ test('Boxing Day pauses neither monitoring nor periodic posting and posts greeti
   await h.schedule.tick(uk('2026-12-26T06:00'));
   await h.schedule.tick(uk('2026-12-26T07:59'));
   assert.deepEqual(h.log, ['start']);
+  h.appState.addBusEvents([makeEvent(4)]);
   await h.manager.processEventCollector();
   assert.equal(h.published.length, 1, 'periodic posting runs normally before 8am on Boxing Day');
 

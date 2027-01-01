@@ -141,3 +141,46 @@ def test_main_returns_nonzero_and_cleans_staging_on_unsafe_next_url(tmp_path, mo
     assert len(fake_session.requested_urls) == 1
     assert not destination.with_name(
         f".{destination.name}.new-{first_txc.os.getpid()}").exists()
+
+
+class _FakeDownload:
+    def __init__(self, body: bytes):
+        self.body = body
+        self.headers = {"Content-Length": str(len(body))}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args) -> None:
+        return None
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def iter_content(self, chunk_size: int):
+        yield self.body
+
+
+@pytest.mark.parametrize("broken,succeeds", [(1, True), (4, True), (5, False)])
+def test_a_broken_archive_is_retried_with_longer_pauses(tmp_path, monkeypatch, broken, succeeds):
+    good = tmp_path / "good.zip"
+    with zipfile.ZipFile(good, "w") as archive:
+        archive.writestr("source.xml", "<TransXChange />")
+    bodies = [b"<html>error</html>"] * broken + [good.read_bytes()]
+
+    class Session:
+        def get(self, _url, **_kwargs):
+            return _FakeDownload(bodies.pop(0))
+
+    pauses: list[int] = []
+    monkeypatch.setattr(first_txc.time, "sleep", pauses.append)
+    out = tmp_path / "out.zip"
+    url = "https://data.bus-data.dft.gov.uk/timetable/dataset/10/download/"
+    if succeeds:
+        assert first_txc.download_archive(Session(), url, out) == good.stat().st_size
+        assert out.read_bytes() == good.read_bytes()
+    else:
+        with pytest.raises(RuntimeError, match="after 5 attempts: BadZipFile"):
+            first_txc.download_archive(Session(), url, out)
+        assert not out.exists()
+    assert pauses == [1, 2, 30, 120][:broken]

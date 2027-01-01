@@ -23,6 +23,12 @@ checker receives that exact brief, including any targeted repair instructions.
   registration dated from the plate's age identifier (never the registration
   itself); or the fleet file's on-board features (not when USB-A is the only
   one).
+- Additional active brief inputs include `depotFact` (checked facts from
+  `depot-facts.ts` for matching operator and garage), UK day and England &
+  Wales bank-holiday context (`ukDayContext`), the overnight register injected
+  between `00:00` and `04:59` UK time, optional `timetableFit` context (when
+  `BBB_TIMETABLE_FIT_POSTS=true`), and a duplicate-greeting guard on 25–26
+  December.
 
 The production social posting path calls `generatePost(event)` without pattern
 or history. Although `buildAIContext` accepts those optional inputs, wiring them
@@ -30,6 +36,8 @@ into the prompt alone would not make them available. Route-level delay history
 also cannot establish progress or changing delay for one vehicle. Network status
 is operational context, not a representative network statistic.
 
-Sourced livery, route, depot and place stories remain separate knowledge work.
+Sourced livery (`livery-facts.ts`) and depot (`depot-facts.ts`) facts are live;
+timetable-derived route cards (`route-cards.ts`) exist in code and tests but
+are not yet wired into the writer; place stories remain unbuilt.
 The fixture-backed context integration tests exercise real loaders, writer,
 repair and verifier using a mocked model transport, with no paid API calls.

@@ -10,7 +10,7 @@ import { DatabaseManager } from './database-manager.js';
 import { AICommentary } from './ai-commentary.js';
 import type { BusEvent, SocialMediaPost } from '../types/bus-types.js';
 import { latestStoryEvents, observationIssue } from './story-brief.js';
-import { observationPost, reservePost } from './posting-fallback.js';
+import { observationPost } from './posting-fallback.js';
 import { selectStory, type PublishedStory } from './story-selection.js';
 
 export const BASE_POSTING_INTERVAL_MS = 20 * 60 * 1000;
@@ -43,9 +43,6 @@ export class SocialMediaManager {
     private processingStory = false;
     private periodicPostingPaused = false;
     private recentStories: PublishedStory[] = [];
-    private reserveText(): string {
-        return reservePost(Date.now(), this.aiCommentary?.getPublicationLedger?.()?.records || []);
-    }
     private storyProvider: (() => BusEvent[]) | null = null;
 
     setStoryProvider(provider: () => BusEvent[]): void {
@@ -112,6 +109,10 @@ export class SocialMediaManager {
      * Initialize social media service
      */
     async initialize(): Promise<void> {
+        if (this.socialConfig.testMode) {
+            logger.info('Test mode: Bluesky access disabled');
+            return;
+        }
         if (!this.socialConfig.handle || !this.socialConfig.appPassword) {
             logger.warn('Bluesky credentials not configured. Bluesky posting will be disabled.');
         } else {
@@ -592,6 +593,9 @@ export class SocialMediaManager {
         // Self-rescheduling timer so the 2027 interval switch takes effect without a restart.
         this.scheduleNextPost(initialIntervalMs);
 
+        // Test runs still exercise the posting schedule, without social polling.
+        if (this.socialConfig.testMode) return;
+
         // Fetch follower counts on startup and then hourly
         this.updateFollowerCounts().catch(error => {
             logger.error('Error in initial follower count fetch', { error: error.message });
@@ -661,7 +665,6 @@ export class SocialMediaManager {
 public async processEventCollector(): Promise<void> {
     if (this.processingStory) return;
     this.processingStory = true;
-    let publishing = false;
     try {
         this.appState.resetDailyCounters();
         if (this.periodicPostingPaused) {
@@ -700,7 +703,7 @@ public async processEventCollector(): Promise<void> {
         if (event && !publishable(event)) {
             // Re-select only if the observation expired or its run/quality changed.
             let refreshed: BusEvent[] = [];
-            try { refreshed = this.storyProvider?.() || []; } catch { /* reserve below */ }
+            try { refreshed = this.storyProvider?.() || []; } catch { /* no post below */ }
             event = selectStory(latestStoryEvents(refreshed).filter(current), this.recentStories);
             text = null;
             fallbackReason = 'observation_no_longer_publishable';
@@ -715,30 +718,22 @@ public async processEventCollector(): Promise<void> {
                 fallbackReason = 'observation_exceeds_post_limit';
             }
         }
-        if (usedFallback) {
-            logAlways('info', `[POSTING_FALLBACK] ${event ? 'observation' : 'reserve'}: ${fallbackReason}`);
+        if (!text || !event) {
+            // No bus to report means no post: never fill the gap with stock lines.
+            logAlways('info', `[POSTING_SKIPPED] ${fallbackReason}`);
+            return;
         }
-        text ||= this.reserveText();
+        if (usedFallback) logAlways('info', `[POSTING_FALLBACK] observation: ${fallbackReason}`);
         this.currentFallbackReason = usedFallback ? fallbackReason : undefined;
-        publishing = true;
-        let result = await this.postUpdate(text, event);
-        // A last-instant freshness rejection has made no network request. Reserve
-        // prose is safe to send; an uncertain network result must not send a second post.
+        const result = await this.postUpdate(text, event);
         if (result.stale) {
-            this.currentFallbackReason = 'publication_recheck_failed';
-            logAlways('info', '[POSTING_FALLBACK] reserve: publication_recheck_failed');
-            result = await this.postUpdate(this.reserveText(), null);
-            event = null;
+            logAlways('info', '[POSTING_SKIPPED] publication_recheck_failed');
+            return;
         }
-        if (result.bluesky && event) this.recentStories = [...this.recentStories, event].slice(-6);
+        if (result.bluesky) this.recentStories = [...this.recentStories, event].slice(-6);
         if (!result.bluesky) logger.error('[POSTING] Scheduled post could not be delivered');
     } catch (error: any) {
         logger.error('Posting cycle failed', { error: error.message });
-        if (!publishing) {
-            this.currentFallbackReason = 'posting_cycle_failed';
-            try { await this.postUpdate(this.reserveText(), null); }
-            catch (fallbackError: any) { logger.error('Reserve post failed', { error: fallbackError.message }); }
-        }
     } finally {
         this.currentFallbackReason = undefined;
         this.processingStory = false;
@@ -750,6 +745,7 @@ public async processEventCollector(): Promise<void> {
      * Called periodically to keep AI context aware of audience size
      */
     async updateFollowerCounts(): Promise<void> {
+        if (this.socialConfig.testMode) return;
         try {
             await this.aiCommentary?.getPublicationLedger().collectMetrics(async uris => {
                 if (!this.bluesky.configured) return [];
@@ -841,6 +837,7 @@ public async processEventCollector(): Promise<void> {
      * Fetch recent posts from Bluesky (for AI context)
      */
     async fetchRecentPostsFromBluesky(limit: number = 5): Promise<string[]> {
+        if (this.socialConfig.testMode) return [];
         try {
             if (!this.bluesky.configured) {
                 return [];

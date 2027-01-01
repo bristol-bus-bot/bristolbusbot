@@ -11,12 +11,15 @@ After many damp waits for rush hour buses in East Bristol, I decided to weaponis
 
 | Folder | What it is | Language | Runs where |
 |---|---|---|---|
-| `collector/` | The only process that talks to BODS. Polls SIRI-VM (positions) and SIRI-SX (disruptions) every 30s, matches vehicles to the timetable, computes delays once for everyone. | Python | Raspberry Pi (systemd) |
-| `site/` | **bristolbuses.live** - live map + dot-matrix departure board (Flask + Leaflet). | Python/JS | Raspberry Pi (gunicorn/systemd) |
+| `collector/` | The only live production process that talks to BODS (the pipeline also fetches BODS timetables). Polls SIRI-VM (positions) every 30s and SIRI-SX (disruptions) every 5 minutes, matches vehicles to the timetable, computes delays once for everyone. | Python | Raspberry Pi (systemd) |
+| `site/` | **bristolbuses.live** - live map, departure board, route and vehicle pages, plus an optional private spot-check reporting page (Flask + Leaflet + MapLibre GL JS). | Python/JS | Raspberry Pi (gunicorn/systemd) |
 | `bot/` | **@bristolbusbot.live** - Bluesky bot. AI commentary on delays, with persona. Reads the collector's event stream. | TypeScript | Raspberry Pi (systemd) |
 | `pipeline/` | Offline data jobs: 3-layer timetable build (BODS GTFS → operator TransXChange → TNDS), fleet data refresh, AI blurb generation, route shapes. | Python | GitHub Actions + Pi timers; workstation fallback |
-| `audit-site/` | Source of the **WECA bus punctuality audit** static site, published via GitHub Pages (nightly data push from the Pi). | HTML/CSS/JS | GitHub Pages |
+| `audit-site/` | Source of the **WECA bus punctuality audit** static site, published via GitHub Pages (morning data push from the Pi at 07:30). | HTML/CSS/JS | GitHub Pages |
+| `social/` | Deterministic Instagram card drafts and private Slack curation poller. | Python/JS | Raspberry Pi timer + local |
 | `deploy/` | Immutable release deployment, systemd units, health/rollback gates, backups, Slack monitoring and named-tunnel configuration. | Python | Workstation → Pi |
+| `scripts/` | Maintainer helper scripts (`scan_secrets.py`, `scan_public_metadata.py`, `compare_descriptions.py`). | Python | PC / CI |
+| `shared/` | Cross-component test fixtures shared between Python and TypeScript/JS test suites. | JSON | PC / CI |
 
 ## Live feed monitoring
 
@@ -43,10 +46,9 @@ records it, and the bot posts about it. These processes cannot disagree by const
 Routine timetable refreshes are also unattended. The Pi checks each morning,
 asks a fixed GitHub Actions workflow for a fresh candidate when the six-day
 cooldown has elapsed, validates the result independently, and either promotes
-it atomically or keeps the previous database. The complete production `auto`
-path was accepted on 22 July 2026 and the daily timer is enabled; the first
-scheduler-triggered due rebuild remains routine observation. The Windows
-workstation is now an emergency fallback rather than part of normal production.
+it atomically or keeps the previous database. The daily timer is enabled in
+production, and the Windows workstation is now an emergency fallback rather
+than part of normal production.
 
 These are the principles that shape the code:
 
@@ -57,7 +59,9 @@ These are the principles that shape the code:
   scheduled trip (operator + line + direction + departure window + route
   proximity), it gets no delay at all rather than a wrong one.
 - It uses timing points only, to the DfT definition, for the audit's
-  punctuality statistics (−1 to +5:59 around the scheduled time).
+  punctuality statistics (−1 to +5:59 around the scheduled time, with early
+  arrivals at a journey's final timing point also counted as on time and the
+  stricter figure shown beside the headline).
 
 ## Running locally
 
@@ -65,16 +69,18 @@ These are the principles that shape the code:
   needs `.env` with `BODS_API_KEY`, plus a `timetable.db` built by the
   pipeline (set `BBB_TIMETABLE_DB` to its path).
 - **site**: `cd site && pip install -e . -e ../collector && python wsgi.py`
-  → http://localhost:5000. Point `BBB_LIVE_DB` at the collector's live.db.
+  → http://localhost:5000. Point `BBB_LIVE_DB` at the collector's `live.db` and
+  `BBB_TIMETABLE_DB` at `timetable.db`; local map rendering also needs
+  `BBB_CARTO_BASEMAP_KEY` (see `site/README.md`).
 - **bot**: `cd bot && npm ci && npm run typecheck && npm run build`
   (local `.env` must keep test mode enabled). See `bot/.env.example`.
 - **pipeline**: production timetable refreshes are automated through GitHub
   Actions and the Pi's guarded validation/promotion services. For an attended
-  workstation fallback, run `python deploy\push.py --refresh-timetable` from
-  the repository root. Use `python deploy\push.py --dry-run --refresh-timetable`
+  workstation fallback, run `python deploy/push.py --refresh-timetable` from
+  the repository root. Use `python deploy/push.py --dry-run --refresh-timetable`
   to inspect its scope without building, connecting or changing anything.
 
-Production code is deployed only through `python deploy\push.py`; see
+Production code is deployed only through `python deploy/push.py`; see
 `deploy/README.md` for the exact scope, safety gates and rollback behaviour of
 every command.
 
@@ -82,9 +88,9 @@ every command.
 
 Timetables, vehicle locations and disruptions: BODS (OGL v3.0). Fallback
 timetables: Traveline National Dataset. Boundaries: ONS Open Geography
-(OGL). Stops: NaPTAN (OGL). Fleet data is fetched at runtime from the
-community-maintained bustimes.org API and is not redistributed in this
-repository. Full attributions are in `ATTRIBUTION.md`.
+(OGL). Stops: NaPTAN (OGL). Fleet data is refreshed on a weekly schedule from
+the community-maintained bustimes.org API, cached locally, and not
+redistributed in this repository. Full attributions are in `ATTRIBUTION.md`.
 
 Except where noted, code is licensed under AGPL-3.0-only. The adapted
 TransXChange parser remains under MPL-2.0; see `THIRD_PARTY_NOTICES.md`.

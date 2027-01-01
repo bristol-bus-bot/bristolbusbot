@@ -59,7 +59,7 @@ each day against the published timetable, not every bus that actually ran.
 The bright tick marks the annual area-wide target, not an operator-specific
 target. Green means at or above it; amber is within 25 percentage points;
 red is below that. The gap on the bar shows the shortfall; its numerical
-value remains in the Evidence expander. The source is the
+value remains in the Confidence expander. The source is the
 [Enhanced Partnership Scheme V7.02, July 2025, Appendix 5, Table 9](https://www.westofengland-ca.gov.uk/wp-content/uploads/2025/07/West-of-England-EP-Scheme-V7.0-July-2025.pdf).
 The separate long-term goal is **95% by 2030**. The dated target table and
 source comparison are in the
@@ -72,7 +72,7 @@ with no published target. The reference still sets the chart colours.
 The fainter **strict** tick counts early readings at the final timing point
 as early instead of on time. The main figure treats them as on time, as the
 official final-destination rule allows. The strict percentage is unchanged;
-the number of affected readings remains in Evidence and in the chart's
+the number of affected readings remains in Confidence and in the chart's
 accessible description and hover text. See the
 [on-time definition](AUDIT_METHODOLOGY.md#on-time-definition) for the rule,
 its source and the unchanged treatment of late readings.
@@ -80,15 +80,17 @@ its source and the unchanged treatment of late readings.
 ### Reading the split bars
 
 Each bar shows the share of eligible readings. Wide segments also display
-their percentage. Hover over a segment or use a screen reader for its
-definition; all percentages remain in the legend, including narrow segments.
+their percentage. The headline split bar includes a tappable “What do these
+mean?” expander; on route-detail and six-band bars, definitions are in hover
+text and screen-reader labels. All percentages remain in the legend, including
+narrow segments.
 
-The four short names replace these former visible definitions:
+The four short names summarise these definitions:
 
 | Label | Meaning |
 |---|---|
 | Early | More than a minute ahead of the timetable; the bus may have arrived early and waited. |
-| On time | Up to a minute early or under 6 minutes late, with the final-stop exception above. |
+| On time | Up to a minute early or under 6 minutes late, with the final-stop exception above (the headline expander omits this extra clause). |
 | Late | 6 to 20 minutes; where the separate very-late count is unavailable, 6 minutes or more. |
 | Very late | 20 minutes or more. |
 
@@ -105,7 +107,7 @@ A reading is neither an arrival nor a departure; the
 
 Faded routes, hours and wards have too few readings to rely on. Low-sample
 routes, patchier feeds from smaller operators and partial collection days
-are not reliable on their own. The Evidence expander retains sample status,
+are not reliable on their own. The Confidence expander retains sample status,
 journey and service-day counts, sampling range, operator shares, excluded
 dates, routes with withheld coverage, and frequency-group figures.
 
@@ -135,13 +137,16 @@ readings, no hourly comparison is made. Select an hour for its full figures.
 [Time of day](AUDIT_METHODOLOGY.md#time-of-day) explains the scheduled-hour
 basis, weekday/weekend split, date window, service-day count and faded hours.
 
-The three journey cards remain separate: seen, very likely did not run,
-and not seen. “Very likely” uses the same bus on the journeys immediately
-before and after, with this journey unseen. “Not seen” could mean a
-cancellation or missing tracking; we cannot tell which. These are not
-combined into a cancellation count. The figures pool weekdays and weekends,
-using only days when collection worked properly. The “most unseen” label
-retains the time band and number in 100. See
+When duty data is available, four journey cards remain separate: seen, very
+likely didn't run, bus was on another journey (estimate), and not seen (without
+duty data, only seen and not seen are shown). “Very likely” uses the same bus
+on the journeys immediately before and after, with this journey unseen. “Bus
+was on another journey (estimate)” counts unseen journeys whose bus was tracked
+elsewhere during that scheduled run; it is kept separate as an estimate. “Not
+seen” could mean a cancellation or missing tracking; we cannot tell which.
+These are not combined into a cancellation count. The figures pool weekdays and
+weekends, using only days when collection worked properly. The “most unseen”
+label retains the time band and number in 100. See
 [Did the buses turn up?](AUDIT_METHODOLOGY.md#did-the-buses-turn-up) and
 [Coverage](AUDIT_METHODOLOGY.md#coverage).
 
@@ -170,8 +175,9 @@ the next stretch look slow on paper. When there is no clear pattern, the
 page suggests no reason; late running may be spread across the day and route.
 
 The route's typical and average lateness figures use minutes and seconds,
-with **+** for late and **−** for early. The route link opens its live-map
-page. Route descriptions are explained in
+with **+** for late and **−** for early. In single-operator views, the
+“Live route” link opens the route's page on `bristolbuses.live` (which links
+to the live map). Route descriptions are explained in
 [Where each route goes](AUDIT_METHODOLOGY.md#where-each-route-goes).
 
 ### Places and vehicles

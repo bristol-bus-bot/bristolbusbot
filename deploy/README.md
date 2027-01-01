@@ -115,9 +115,8 @@ regenerate.
    verifies recovery. Slack notifications are best-effort and never decide the
    deployment result.
 
-A targeted deployment sends one success alert for that component. `--all`
-sends one combined success alert after every component passes; failures still
-identify the affected component immediately.
+`push.py` sends Slack alerts only on deployment failures and rollbacks; normal
+successful deploys (`notify_success=False`) stay quiet in Slack.
 
 Every one-shot SSH command and upload is wall-clock bounded as well as using
 OpenSSH's connection and encrypted-channel keepalives. The deployer opens one
@@ -277,21 +276,23 @@ Already-delivered archives are not rewritten; provide their recipient with a
 dated correction note linked to the original filename and SHA-256.
 
 Bot enrichment is also durable state. `--install-layout` safely seeds any
-missing `fbribuses.json`, `stop_localities.json`, `stop_enrichment.json`,
-`local_flavour.json` and `route_details.json` files from the currently verified
-bot release into `/var/lib/bristolbusbot/enrichment`, preserves any files
-already authoritative there, validates all five, and makes that directory a
-required backup source. Run this layout migration before deploying the first
-bot release that omits those files. The bot health gate then requires the
-durable layout, both databases and a non-empty fleet before accepting the new
-release.
+missing files across the nine managed inputs (`fbribuses.json`,
+`stop_localities.json`, `stop_enrichment.json`, `local_flavour.json`,
+`route_details.json`, `bus-descriptions.json`, `waiting-descriptions.json`,
+`depot-descriptions.json` and `model-context.json`) from the currently verified
+bot release, site release and install stage into
+`/var/lib/bristolbusbot/enrichment`, preserves any files already authoritative
+there, validates all nine, and makes that directory a required backup source.
+Run this layout migration before deploying the first bot release that omits
+those files. The bot health gate then requires the durable layout, both
+databases and a non-empty fleet before accepting the new release.
 
 `--install-layout` also installs a networkless, read-only data-health job at
 04:15 each day. It compares recently observed operator-scoped vehicles with the
 fleet, livery and three description inputs, checks timetable stop localities,
 and detects a collapsed per-operator fleet count. It writes only
 `/var/lib/bristolbusbot/monitoring/data-health.json`; findings are report-only
-and appear in the twice-daily digest. A failed or stale job is an operational
+and appear in the daily update. A failed or stale job is an operational
 health problem, but a completeness warning cannot edit or promote any data.
 
 It also installs `bbb-evidence-pack`, an attended private diagnostic for an odd
@@ -338,8 +339,11 @@ Download and promotion remain separate privilege boundaries. GitHub performs
 the heavy build; `bbb-timetable-shadow-auto.service` handles scheduled checks,
 while `bbb-timetable-shadow@RUN_ID.service` downloads one exact successful
 default-branch run without triggering promotion. Both safely extract the
-three-file parcel, verify its GitHub digest and provenance manifest, validate
-the database again, and compare usable dated service with the current database.
+four-file parcel (`timetable.db`, `manifest.json`,
+`TIMETABLE_ARTIFACT_ATTRIBUTION.txt` and `service_summary.json.gz`), verify its
+GitHub digest and provenance manifest (`recheck=False`; database validation is
+re-run during promotion), and compare usable dated service with the current
+database.
 Their systemd sandboxes can write only under
 `/var/lib/bristolbusbot/timetable-shadow`, monitoring state and its lock file.
 They have no restart permission, promotion command or writable production path.
@@ -366,7 +370,7 @@ delivery or promotion alert names the failure and explicitly says whether the
 candidate never reached production, the previous database was restored, or
 automatic rollback could not prove recovery. Alerts are recorded as delivered
 only after Slack returns success. Daily no-change checks stay quiet, and the
-twice-daily digest reads the same aggregate transaction state.
+daily update reads the same aggregate transaction state.
 
 `--install-layout` installs this service but leaves its daily timer disabled
 until its root-only credential files exist. On the Pi, configure them without
@@ -390,8 +394,8 @@ The helper prompts privately for the token and for its GitHub expiry date. It
 updates both the root-only token file and `BBB_GITHUB_TOKEN_EXPIRES_UTC` in
 `/etc/bristolbusbot/timetable-delivery.env`; the next shadow invocation copies
 that date into delivery monitoring state. No application restart is needed.
-The September 2026 incident found an expiry of October 20; renewal remains an
-owner action. Never put the token in an issue, chat, or shell command.
+Renewal remains an owner action. Never put the token in an issue, chat, or shell
+command.
 
 Routine timer runs use the dedicated automatic unit. An exact-run instance is
 diagnostic only and cannot chain into the promoter. Stop the timer and disable
@@ -421,6 +425,22 @@ successful automatic shadow delivery starts a six-day cooldown, producing
 roughly one fresh GitHub build per week; a failed due run retries the next day.
 The 28-day service-coverage signal remains a safety warning and validator input,
 but a far-future service date never postpones the normal weekly refresh.
+
+If the live hash, consumer services and public health are correct after the
+run/hash-pinned attended transaction above, enable the fixed marker and exercise
+automatic no-change handling:
+
+```sh
+sudo /usr/local/sbin/bbb-deploy-control timetable-auto-enable
+sudo systemctl start bbb-timetable-promote@auto.service
+```
+
+Emergency stop is immediate and does not disturb the current live timetable:
+
+```sh
+sudo /usr/local/sbin/bbb-deploy-control timetable-auto-disable
+sudo systemctl disable --now bbb-timetable-shadow.timer
+```
 
 ### Approved editorial delivery
 
@@ -455,22 +475,6 @@ No credential is needed because only a public file from the fixed repository,
 branch and path is accepted. Aggregate health records both jobs and sends a
 single detailed Slack message when a new blob is accepted or a transition
 fails.
-
-If the live hash, consumer services and public health are correct after the
-run/hash-pinned attended transaction above, enable the fixed marker and exercise
-automatic no-change handling:
-
-```sh
-sudo /usr/local/sbin/bbb-deploy-control timetable-auto-enable
-sudo systemctl start bbb-timetable-promote@auto.service
-```
-
-Emergency stop is immediate and does not disturb the current live timetable:
-
-```sh
-sudo /usr/local/sbin/bbb-deploy-control timetable-auto-disable
-sudo systemctl disable --now bbb-timetable-shadow.timer
-```
 
 ## Layout installation and updates
 
@@ -552,14 +556,18 @@ clean working tree.
 ## Health severity
 
 `bbb-aggregate-health` reports `ok`, `warning` or `error`. Warnings are
-reminders that need action soon but do not mean anything is broken: a GitHub
-timetable token expiring within 30 days, or holiday timetables due for review.
-They stay in `health.json`, Slack and the daily digest, but only errors make
-`bbb-health.service` fail. A token within 7 days of expiry, expired or
-unreadable is an error. The token expiry is read first from
-`/etc/bristolbusbot/timetable-delivery.env`, which the configuration helper now
-writes readable (it holds only the date; the token itself stays root-only), so
-a renewal clears the warning at the next health pass.
+reminders that need action soon or non-fatal conditions that do not mean the
+whole system is down: live position feed drops (`feed:positions`), a GitHub
+timetable token expiring within 30 days (`credential:timetable-token-renewal-due`),
+provisional holiday timetables due for review (`timetable:provisional-holiday-due`),
+a missing timetable operator (`timetable:operator-missing`), or a temporary
+timetable coverage allowance still needed after expiry
+(`timetable:allowance-still-needed`). They stay in `health.json`, Slack and the
+daily update, but only errors make `bbb-health.service` fail. A token within
+7 days of expiry, expired or unreadable is an error. The token expiry is read
+first from `/etc/bristolbusbot/timetable-delivery.env`, which the configuration
+helper now writes readable (it holds only the date; the token itself stays
+root-only), so a renewal clears the warning at the next health pass.
 
 ## Bus-description model
 
@@ -577,5 +585,5 @@ mode. Defaults are always a named model (never a `-latest` alias); a deploy
 test keeps the description jobs' default equal to the bot's. Named Gemini
 versions are retired on Google's published schedule: when moving the bot's
 default, move these with it. A failing description run, including "model not
-found", appears in aggregate health and the twice-daily digest as
+found", appears in aggregate health and the daily update as
 `job:blurb-generation`.

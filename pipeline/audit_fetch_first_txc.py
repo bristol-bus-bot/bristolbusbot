@@ -36,6 +36,9 @@ OUT_DIR = Path(tempfile.gettempdir()) / "busaudit_first_txc"
 WATCH = {"42", "43", "44", "45"}
 USER_AGENT = "BristolBusBot timetable builder (+https://bristolbuses.live/)"
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
+# Pauses between tries of one dataset. BODS can serve a broken file for a while
+# (1 January 2027), so the last tries wait minutes, not seconds.
+RETRY_PAUSES_SECONDS = (1, 2, 30, 120)
 
 
 def safe_error(exc):
@@ -142,7 +145,7 @@ def download_archive(session, url, destination):
     part = destination.with_suffix(destination.suffix + ".part")
     part.unlink(missing_ok=True)
     last_error = None
-    for attempt in range(1, 4):
+    for pause in (*RETRY_PAUSES_SECONDS, None):
         total = 0
         try:
             with session.get(url, stream=True, timeout=(30, 180)) as response:
@@ -172,10 +175,10 @@ def download_archive(session, url, destination):
                 requests.RequestException) as exc:
             last_error = exc
             part.unlink(missing_ok=True)
-            if attempt < 3:
-                time.sleep(2 ** (attempt - 1))
+            if pause is not None:
+                time.sleep(pause)
     raise RuntimeError(
-        f"download failed after 3 attempts: {safe_error(last_error)}")
+        f"download failed after {len(RETRY_PAUSES_SECONDS) + 1} attempts: {safe_error(last_error)}")
 
 
 def main():

@@ -26,8 +26,9 @@ python -m collector.check_cancellations
 This reads the dedicated BODS journey-cancellation endpoint. It does not add a
 second poller, save the raw feed, or treat an absent record as proof that a bus
 ran. A zero for an operator means only that the operator supplied no records to
-this endpoint at the time of the check. The defaults check both First's current
-WECA operator code (`FBRI`) and its ceased historical code (`FSAV`). Because an
+this endpoint at the time of the check. The defaults check all 17 published
+local bus operators plus First's ceased historical code (`FSAV`) — 18 codes in
+total. Because an
 operator code alone does not prove the affected journey is in WECA, the output
 also reports journeys touching WECA's four ATCO stop-reference prefixes. This
 catches a record filed under an unexpected operator code without publishing
@@ -42,7 +43,9 @@ Production:
 
 The deploy cannot package the Pi-owned config or databases, verifies the full
 release manifest, atomically switches code, restarts only the collector and
-requires database checks plus a fresh successful SIRI poll. The staleness and
+requires `live.db` integrity checks plus a fresh successful SIRI poll
+(`--skip-audit-check` intentionally skips `audit.db` integrity scanning
+because scanning it on the Pi takes several minutes). The staleness and
 status-digest jobs are systemd timers.
 
 ## When buses disappear from the feed
@@ -117,7 +120,7 @@ punctuality calculations continue independently of diagnostic admission.
 The store keeps the existing ceilings of 250 receipts per local day, 5,000
 receipts overall and three alternative candidates per receipt. Admission is
 split into six four-hour Europe/London bands and primary anomaly reasons.
-Each band/reason has at most ten receipts, with at most four per audited
+Each band/reason has at most eight receipts, with at most four per audited
 operator and two per vehicle/chosen-trip/reason each day. The final place in
 a band/reason is reserved for a previously unseen operator/route/journey
 reference. These are upper bounds, not targets: unused capacity is not filled

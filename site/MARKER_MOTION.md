@@ -4,8 +4,9 @@ The API exposes the original vehicle `recordedAt` timestamp. Marker movement
 uses only strictly newer observations. A duplicate report does not restart an
 animation; a newer report cancels the previous frame chain and starts from the
 currently displayed position. Removed markers cancel their frames. Journey
-changes, jumps over two kilometres and reduced-motion preferences use direct
-placement rather than inventing a drive between unrelated positions.
+changes, moves under one metre, jumps over two kilometres and reduced-motion
+preferences use direct placement rather than inventing a drive between unrelated
+positions.
 
 Movement uses a 12-second glide at constant speed along the transition path.
 The glide stops at the exact reported GPS coordinate and never extrapolates
@@ -25,6 +26,7 @@ remain at 15 seconds, cannot overlap, and time out after ten seconds. The
 collector remains at 30 seconds; increasing that interval's frequency needs a
 separate measurement of upstream publication cadence and request constraints.
 
-Validation includes deterministic frame cancellation, duplicate/out-of-order
-reports, reduced motion, journey changes, ambiguous geometry, sparse vertices,
-and real-browser Leaflet movement.
+Automated JavaScript tests cover deterministic frame cancellation,
+duplicate/out-of-order reports, reduced motion, journey changes, ambiguous
+geometry and sparse vertices using a mock marker; real-browser Leaflet
+movement is checked manually.
