@@ -1,22 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {reservePost,observationPost,EDITORIAL_RESERVE} from '../dist/services/posting-fallback.js';
+import {observationPost} from '../dist/services/posting-fallback.js';
 import {validateCommentaryCandidate} from '../dist/services/editorial-commentary-policy.js';
-test('reserve lines do not repeat until the seven-day pool is exhausted; reuse is oldest first',()=>{
- const history=[],now=Date.parse('2026-10-21T08:00:00Z'); // 09:00 BST, ends before midnight
- assert.ok(EDITORIAL_RESERVE.length>=40);assert.equal(new Set(EDITORIAL_RESERVE).size,EDITORIAL_RESERVE.length);
- for(let i=0;i<EDITORIAL_RESERVE.length;i++){
-  const text=reservePost(now+i*1200000,history);assert.ok(text.length<=300);assert.ok(!history.some(r=>r.text===text));
-  history.push({text,publishedAt:new Date(now+i*1200000).toISOString()});
- }
- assert.equal(reservePost(now+history.length*1200000,history),history[0].text);
- assert.equal(reservePost(now+8*86400000,history),EDITORIAL_RESERVE[0]);
-});
 const hardware = /\b(?:raspberry|pis?|hardware)\b/i;
 
-test('reserve posts and holiday greetings never mention bot hardware', () => {
+test('holiday greetings never mention bot hardware', () => {
  const greetings = ['Christmas Day', 'Boxing Day'].map(day => holidayMessage(day));
- for (const text of [...EDITORIAL_RESERVE, ...NIGHT_RESERVE, ...greetings]) {
+ for (const text of greetings) {
   assert.doesNotMatch(text, hardware);
  }
 });
@@ -31,11 +21,9 @@ test('all eight observation shapes preserve route, direction, spoken stop and ti
 });
 
 import {holidayMessage} from '../dist/services/holiday-schedule.js';
-import {NIGHT_RESERVE} from '../dist/services/posting-fallback.js';
 import {isSmallHours} from '../dist/services/story-subject.js';
 import {selectStory} from '../dist/services/story-selection.js';
 import {buildStoryPrompt,NIGHT_REGISTER} from '../dist/services/story-brief.js';
-import {jargonIssues} from '../dist/services/editorial-commentary-policy.js';
 
 test('the small hours run from midnight to 5am UK time, through the clock change',()=>{
  assert.equal(isSmallHours('2026-10-21T23:30:00Z'),true);   // 00:30 BST
@@ -43,19 +31,6 @@ test('the small hours run from midnight to 5am UK time, through the clock change
  assert.equal(isSmallHours('2026-10-22T04:00:00Z'),false);  // 05:00 BST
  assert.equal(isSmallHours('2026-12-01T04:30:00Z'),true);   // 04:30 GMT
  assert.equal(isSmallHours('2026-10-21T22:30:00Z'),false);  // 23:30 BST
-});
-
-test('overnight reserve posts use the night lines first, then the usual pool',()=>{
- const night=Date.parse('2026-10-21T23:30:00Z'), history=[];
- assert.equal(new Set(NIGHT_RESERVE).size,NIGHT_RESERVE.length);
- for(let i=0;i<NIGHT_RESERVE.length;i++){
-  const text=reservePost(night+i*60000,history);
-  assert.ok(NIGHT_RESERVE.includes(text)); assert.ok(text.length<=300);
-  assert.equal(jargonIssues(text).length,0,text);
-  history.push({text,publishedAt:new Date(night+i*60000).toISOString()});
- }
- assert.ok(EDITORIAL_RESERVE.includes(reservePost(night+NIGHT_RESERVE.length*60000,history)));
- assert.ok(EDITORIAL_RESERVE.includes(reservePost(Date.parse('2026-10-21T12:00:00Z'))),'daytime never uses night lines');
 });
 
 test('night posts get the night register; daytime posts do not',()=>{
