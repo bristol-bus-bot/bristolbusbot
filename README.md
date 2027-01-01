@@ -28,6 +28,16 @@ fresh local bus positions disappearing while old reports increase. A sustained
 drop still visible at check time triggers one Slack warning. The daily
 update also mentions recent gaps that ended between checks. Neither changes the map, audit figures or posting rules.
 
+| Automatic job | When | What it checks |
+|---|---|---|
+| `bbb-timing-watch.timer` | Every five minutes | Local map timings by operator, with private Slack warnings and recoveries |
+
+The timing check counts fresh buses outside depots and excludes waiting buses.
+It warns once when an operator has at least ten eligible buses and at most
+10% have timings on two consecutive checks. Recovery needs at least ten
+buses and half with timings. Quiet periods and failed checks cannot confirm
+recovery. Only incident state is retained. The check does not publish posts.
+
 ## Architecture
 
 ```
