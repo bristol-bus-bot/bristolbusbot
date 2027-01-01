@@ -112,6 +112,29 @@ def test_bearing_import_skips_ambiguous_and_inactive_stops(tmp_path):
     assert bearings([source]) == {"NE": ["north"]}
 
 
+@pytest.mark.parametrize("contents", [None, "{", "null", "[]", '{"N": "abc", "S": [1, null]}'])
+def test_missing_or_malformed_directions_are_unknown(tmp_path, contents):
+    path = tmp_path / "bearings.json"
+    if contents is not None:
+        path.write_text(contents, encoding="utf-8")
+    assert reports._read_directions(path) == {}
+    assert reports._read_directions(tmp_path) == {}
+
+
+def test_stop_directions_never_guess_an_ambiguous_code(tmp_path):
+    groups = {key: [key.lower()] for key in ("N", "NE", "E", "SE", "S", "SW", "W", "NW")}
+    groups["E"].append("ambiguous")
+    groups["W"].append("ambiguous")
+    path = tmp_path / "bearings.json"
+    path.write_text(json.dumps(groups), encoding="utf-8")
+    directions = reports._read_directions(path)
+    assert directions.pop("ambiguous") == ""
+    assert directions == {
+        "n": "Northbound", "ne": "North-eastbound", "e": "Eastbound", "se": "South-eastbound",
+        "s": "Southbound", "sw": "South-westbound", "w": "Westbound", "nw": "North-westbound",
+    }
+
+
 def test_same_name_stops_show_their_own_bearings(phone):
     with closing(sqlite3.connect(phone.application.config["BBB"].timetable_db)) as gtfs, gtfs:
         gtfs.executemany("UPDATE stops SET stop_name='Church Road', stop_code=? WHERE stop_id=?",
