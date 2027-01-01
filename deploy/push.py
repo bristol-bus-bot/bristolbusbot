@@ -1149,7 +1149,7 @@ def install_payload(workspace: Path, settings: DeploySettings) -> Path:
     root = workspace / "unified-layout"
     root.mkdir()
     for name in (
-        "install_unified_deploy.sh", "deploy_control.sh", "backup.py",
+        "install_unified_deploy.sh", "deploy_control.sh", "backup.py", "run_backup.sh",
         "timetable_control.py",
         "timetable_delivery.py", "timetable_promote.py",
         "timetable_service_profile.py", "timetable_allowances.json",

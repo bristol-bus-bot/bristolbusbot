@@ -722,6 +722,10 @@ def test_layout_payload_renders_all_private_identity_tokens(tmp_path):
         for path in extract.rglob("*") if path.is_file()
     )
     assert (extract / "audit_operators.py").read_bytes() == (push.REPO / "pipeline/audit_operators.py").read_bytes()
+    runner = "/usr/local/libexec/bbb-backup-run"
+    assert (extract / "run_backup.sh").read_bytes() == (push.DEPLOY / "run_backup.sh").read_bytes()
+    assert runner in (extract / "systemd/bbb-backup.service").read_text(encoding="utf-8")
+    assert push.layout_targets(extract)[runner] == "run_backup.sh"
     assert "@BBB_" not in combined
     assert "User=rickdagless" in combined
     assert "/srv/darkplace/bristolbusbot/current/site" in combined
