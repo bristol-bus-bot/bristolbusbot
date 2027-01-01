@@ -25,6 +25,12 @@ stage=${1:-}
 test -n "$stage"
 test -d "$stage/systemd"
 test -f "$stage/deploy_control.sh"
+# The scheduled service always needs this runner. Validate before bootstrap.
+test -f "$stage/run_backup.sh" && test -s "$stage/run_backup.sh" || {
+    echo "missing or empty backup runner" >&2
+    exit 1
+}
+/bin/sh -n "$stage/run_backup.sh"
 
 deploy_user=@BBB_DEPLOY_USER@
 remote_home=@BBB_REMOTE_HOME@
@@ -99,9 +105,6 @@ done
 /usr/bin/python3 "$stage/editorial_context.py" \
     --file "$stage/editorial-context.json" >/dev/null
 /usr/bin/python3 -c 'import json,sys; json.load(open(sys.argv[1]))' "$stage/timetable_allowances.json"
-if [ -f "$stage/run_backup.sh" ]; then
-    /bin/sh -n "$stage/run_backup.sh"
-fi
 /usr/bin/python3 -m py_compile "$stage/timetable_delivery.py" "$stage/timetable_promote.py" \
     "$stage/timetable_service_profile.py" \
     "$stage/timetable_manifest.py" "$stage/timetable_editions.py" \
@@ -202,9 +205,7 @@ for destination in \
 do
     backup_file "$destination"
 done
-if [ -f "$stage/run_backup.sh" ]; then
-    backup_file /usr/local/libexec/bbb-backup-run
-fi
+backup_file /usr/local/libexec/bbb-backup-run
 
 rollback() {
     code=$?
@@ -380,9 +381,7 @@ PY
 fi
 install -o root -g root -m 0755 "$stage/deploy_control.sh" /usr/local/sbin/bbb-deploy-control
 install -o root -g root -m 0755 "$stage/backup.py" /usr/local/sbin/bbb-backup
-if [ -f "$stage/run_backup.sh" ]; then
-    install -o root -g root -m 0755 "$stage/run_backup.sh" /usr/local/libexec/bbb-backup-run
-fi
+install -o root -g root -m 0755 "$stage/run_backup.sh" /usr/local/libexec/bbb-backup-run
 install -o root -g root -m 0755 "$stage/timetable_control.py" /usr/local/sbin/bbb-timetable-control
 install -o root -g root -m 0755 "$stage/validate_production_config.py" /usr/local/libexec/bbb-validate-config
 install -o root -g root -m 0755 "$stage/verify_release.py" /usr/local/libexec/bbb-verify-release
