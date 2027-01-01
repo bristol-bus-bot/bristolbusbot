@@ -20,7 +20,7 @@ A public holiday, Christmas Eve or New Year's Eve can be restored only when the
 exact journey's own profile names that holiday (or its date) under
 `DaysOfOperation` and nowhere says the opposite (`holiday_operating_day`). On
 1 January 2027 the BODS GTFS marked every First journey as not running,
-including 314 that First's TransXChange listed for New Year's Day, and the bot
+although First's TransXChange listed 752 for New Year's Day, and the bot
 had no First bus it could time. The repair still needs a GTFS exclusion on the
 journey's own weekday; holiday journeys missing from the GTFS are not invented.
 
