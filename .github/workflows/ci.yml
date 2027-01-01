@@ -54,7 +54,7 @@ jobs:
             --base "$RUNNER_TEMP/facts-base.json" \
             --head bot/data/editorial-context.json "${args[@]}"
       - run: python -m compileall -q site pipeline collector deploy social
-      - run: pip install -e "collector[dev]" "site[dev]" -r pipeline/requirements-test.txt flask paramiko
+      - run: pip install -e "collector[dev]" "./site[dev]" -r pipeline/requirements-test.txt flask paramiko
       - name: Check installed stop directions outside the checkout
         working-directory: ${{ runner.temp }}
         run: |
