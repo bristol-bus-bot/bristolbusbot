@@ -206,52 +206,47 @@ def main():
         return 1
     print(f"Found {len(datasets)} dataset(s) for {NOC}.\n")
 
-    wanted = []
-    for ds in datasets:
-        try:
-            ds_id = safe_dataset_id(ds.get("id"))
-            dl = _safe_bods_url(
-                ds.get("url")
-                or f"https://{BODS_HOST}/timetable/dataset/{ds_id}/download/"
-            )
-        except ValueError as exc:
-            discard_directory(staging)
-            print(f"ERROR: {exc}")
-            return 1
-        wanted.append((ds_id, dl, safe_output(ds.get("name") or "").strip()))
-
     saved = 0
     all_found = set()
-    pending = wanted
+    pending = datasets
     for pause in (0, *RETRY_PAUSES_SECONDS):
         if not pending:
             break
         if pause:
-            print(f"Trying {len(pending)} failed dataset(s) again in {pause} seconds...",
-                  flush=True)
+            print("Trying the failed datasets again shortly...", flush=True)
             time.sleep(pause)
         failed = []
-        for ds_id, dl, name in pending:
+        for ds in pending:
+            try:
+                ds_id = safe_dataset_id(ds.get("id"))
+                dl = _safe_bods_url(
+                    ds.get("url")
+                    or f"https://{BODS_HOST}/timetable/dataset/{ds_id}/download/"
+                )
+            except ValueError as exc:
+                discard_directory(staging)
+                print(f"ERROR: {exc}")
+                return 1
+            name = safe_output(ds.get("name") or "").strip()
             separator = "&" if "?" in dl else "?"
             out = staging / f"fbri_{ds_id}.zip"
             try:
                 size = download_archive(
                     session, f"{dl}{separator}api_key={API_KEY}", out)
             except (RuntimeError, ValueError) as exc:
-                print(f"  [{ds_id}] {exc}", flush=True)
-                failed.append((ds_id, dl, name))
+                print(f"  [{ds_id}] download failed: {exc}")
+                failed.append(ds)
                 continue
             found = scan_txc_for_lines(out)
             all_found |= found
             saved += 1
             flag = f"  <-- has 42-45: {sorted(found)}" if found else ""
-            print(f"  [{ds_id}] {name[:50]:50}  {size//1024:>6} KB{flag}", flush=True)
+            print(f"  [{ds_id}] {name[:50]:50}  {size//1024:>6} KB{flag}")
         pending = failed
 
     if saved != len(datasets):
         discard_directory(staging)
-        print("ERROR: not every listed FBRI dataset was saved. Still failing: "
-              + ", ".join(ds_id for ds_id, _, _ in pending))
+        print("ERROR: not every listed FBRI dataset was saved.")
         return 1
     try:
         publish_directory(staging, OUT_DIR)

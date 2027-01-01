@@ -168,6 +168,6 @@ def test_a_broken_dataset_is_retried_after_the_others(tmp_path, monkeypatch, cap
     assert pauses == [30, 120][:bad_attempts]
     if expected:
         assert not destination.exists()
-        assert "Still failing: 10" in capsys.readouterr().out
+        assert "not every listed" in capsys.readouterr().out
     else:
         assert sorted(path.name for path in destination.iterdir()) == ["fbri_10.zip", "fbri_20.zip"]
