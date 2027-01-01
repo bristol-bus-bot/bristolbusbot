@@ -309,6 +309,8 @@ def test_built_release_is_complete_and_contains_no_state(component, tmp_path):
             assert not (extract / name).exists()
     if component == "site":
         assert (extract / "_collector/pyproject.toml").is_file()
+        resource = Path("app/data/stop_bearings.json")
+        assert (extract / resource).read_bytes() == (push.REPO / "site" / resource).read_bytes()
     if component == "collector":
         assert (extract / "check_collector_freshness.py").is_file()
         assert (extract / "compare_collectors.py").is_file()
