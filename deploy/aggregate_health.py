@@ -9,6 +9,7 @@ import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import urllib.request
 from collections import deque
@@ -2091,12 +2092,17 @@ def missing_operator_message(missing: list[dict[str, object]]) -> str:
     ))
 
 
-def operator_impact(missing: list[dict]) -> str:
+def operator_registry() -> dict:
     if Path(__file__).name == "bbb-aggregate-health":
         from audit_operators import BY_CODE
     else:
         from pipeline.audit_operators import BY_CODE
-    entries = [BY_CODE.get(item.get("operator")) for item in missing]
+    return BY_CODE
+
+
+def operator_impact(missing: list[dict]) -> str:
+    registry = operator_registry()
+    entries = [registry.get(item.get("operator")) for item in missing]
     names = ", ".join(entry.name if entry else str(item.get("operator") or "Unknown")
                       for entry, item in zip(entries, missing))
     if entries and all(entry and not entry.publish for entry in entries):
@@ -2206,7 +2212,7 @@ def plain_issue_area(issue: str) -> str:
         "disk:backup-unmounted": "the backup drive mount",
         "metrics:resource-samples": "Pi resource monitoring",
         "bot:writer-failing": "the AI post writer (recent posts are all plain fallbacks)",
-        "timetable:provisional-holiday-due": "holiday timetables still incomplete within eight weeks",
+        "timetable:provisional-holiday-due": "holiday timetables still incomplete at the review deadline",
         "timetable:operator-missing": "an operator missing from the live timetable",
         "credential:timetable-token-renewal-due": "the GitHub timetable token (renew within 30 days)",
         "credential:timetable-token-expiry": "the GitHub timetable token (expiring within a week, or missing)",
@@ -2532,6 +2538,106 @@ def general_recovery_message(issues: list[str]) -> str:
     ))
 
 
+def timing_counts(buses: list, now: datetime) -> dict:
+    """Use the same depot, waiting and timing decisions that readers see."""
+    registry = operator_registry()
+    counts = {}
+    seen = set()
+    for bus in buses:
+        if not isinstance(bus, dict):
+            continue
+        code = bus.get("operatorRef")
+        vehicle = bus.get("vehicleRef")
+        if (not isinstance(code, str) or code not in registry or not registry[code].publish
+                or not isinstance(vehicle, str) or not vehicle or (code, vehicle) in seen
+                or bus.get("atDepot") or bus.get("waitingAtOrigin") or bus.get("waitingAtStop")
+                or bus.get("eventType") in ("depot", "waiting") or not bus.get("line")):
+            continue
+        try:
+            recorded = datetime.fromisoformat(bus["recordedAt"])
+            if not -30 <= (now - recorded).total_seconds() <= 90:
+                continue
+        except (KeyError, ValueError, TypeError):
+            continue
+        if bus.get("originAimedDep"):
+            try:
+                if datetime.fromisoformat(bus["originAimedDep"]) > now:
+                    continue
+            except (ValueError, TypeError):
+                pass  # A missing or unusable departure can itself prevent matching.
+        seen.add((code, vehicle))
+        row = counts.setdefault(code, {"total": 0, "matched": 0, "timed": 0})
+        row["total"] += 1
+        if bus.get("hasSchedule"):
+            row["matched"] += 1
+            if type(bus.get("delayMinutes")) in (int, float):
+                row["timed"] += 1
+    return counts
+
+
+def check_operator_timings(counts: dict, now: datetime) -> None:
+    """Two independent samples to open. Keep an alert through quiet periods."""
+    path = STATE / "operator-timings.json"
+    try:
+        previous = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        previous = {}
+    current = {}
+    stamp = int(now.timestamp())
+    registry = operator_registry()
+    for code, operator in registry.items():
+        old = previous.get(code, {}) if isinstance(previous, dict) else {}
+        if not isinstance(old, dict):
+            old = {}
+        active = old.get("active") is True
+        row = counts.get(code)
+        if not row or row["total"] < 10:
+            if active:
+                current[code] = {"active": True}
+            continue
+        total, timed = row["total"], row["timed"]
+        if timed * 10 > total:
+            # A few matches returning is not yet a convincing recovery.
+            if active and (timed * 2 < total or not notify(
+                    f":white_check_mark: {operator.name} timings returned. "
+                    f"{timed} of {total} fresh buses now have timings.")):
+                current[code] = {"active": True}
+            continue
+        last = old.get("sample")
+        since = old.get("since")
+        if not (type(last) is int and type(since) is int and since <= last
+                and 0 <= stamp - last <= 390):
+            since = stamp
+        if not active and stamp - since >= 240:
+            minutes = round((stamp - since) / 60)
+            active = notify(
+                f":warning: {operator.name} has lost most live timings. "
+                f"{timed} of {total} fresh buses have timings, "
+                f"{row['matched']} match the timetable. "
+                f"Seen across {minutes} minutes. Check today's timetable for "
+                f"{operator.name} and the collector's matches. "
+                "Map delays and punctuality readings may be incomplete.")
+        current[code] = {"since": since, "sample": stamp, "active": active}
+    if current or previous:
+        atomic_json(path, current)
+
+
+def timing_watch() -> int:
+    """Read one local snapshot. Never save bus details or infer recovery from a failed read."""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:5002/api/buses", timeout=5) as response:
+            buses = json.loads(response.read(4 * 1024 * 1024))["buses"]
+        if not isinstance(buses, list):
+            raise ValueError("invalid bus list")
+    except (OSError, ValueError, TypeError, KeyError):
+        check_operator_timings({}, utcnow())
+        print("Local bus snapshot unavailable. Skipping timing check.")
+        return 1
+    now = utcnow()
+    check_operator_timings(timing_counts(buses, now), now)
+    return 0
+
+
 def main() -> int:
     issues: list[str] = []
     services, found = service_checks()
@@ -2849,4 +2955,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(timing_watch() if sys.argv[1:] == ["--timings-only"] else main())
