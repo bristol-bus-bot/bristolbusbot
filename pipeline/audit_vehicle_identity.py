@@ -102,7 +102,11 @@ def _connect_read_only(path: Path) -> sqlite3.Connection:
 
 
 def observed_identities(live_db: Path, audit_db: Path,
-                        observed_days: int = 56) -> set[tuple[str, str]]:
+                        observed_days: int = 56, *,
+                        as_of: date | None = None) -> set[tuple[str, str]]:
+    """Combine live identities with exactly N service dates ending on as_of."""
+    if not 1 <= observed_days <= 366:
+        raise ValueError("observed_days must be between 1 and 366")
     observed: set[tuple[str, str]] = set()
     with _connect_read_only(live_db) as connection:
         observed.update(
@@ -112,15 +116,19 @@ def observed_identities(live_db: Path, audit_db: Path,
                 "WHERE operator_ref IS NOT NULL AND vehicle_ref IS NOT NULL")
             if str(operator or "").strip() and str(vehicle or "").strip()
         )
-    cutoff = (date.today() - timedelta(days=observed_days)).isoformat()
+    # Enumerate valid dates to reject malformed dates without wrapping the
+    # indexed column in a function. The collector writes YYYYMMDD.
+    end = as_of or date.today()
+    days = [(end - timedelta(days=i)).strftime("%Y%m%d") for i in range(observed_days)]
+    placeholders = ",".join("?" for _ in days)
     with _connect_read_only(audit_db) as connection:
         observed.update(
             (str(operator or "").strip().upper(), str(vehicle or "").strip())
             for operator, vehicle in connection.execute(
                 "SELECT DISTINCT operator, vehicle_ref "
                 "FROM timepoint_observations "
-                "WHERE service_date >= ? AND operator IS NOT NULL "
-                "AND vehicle_ref IS NOT NULL", (cutoff,))
+                f"WHERE service_date IN ({placeholders}) AND operator IS NOT NULL "
+                "AND vehicle_ref IS NOT NULL", days)
             if str(operator or "").strip() and str(vehicle or "").strip()
         )
     return observed
@@ -363,6 +371,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--descriptions", type=Path, action="append",
                         default=None)
     parser.add_argument("--observed-days", type=int, default=56)
+    parser.add_argument("--as-of", type=date.fromisoformat,
+                        help="Last audit service date (YYYY-MM-DD, default today).")
     parser.add_argument("--max-examples", type=int, default=20)
     return parser.parse_args(argv)
 
@@ -376,7 +386,7 @@ def main(argv: list[str] | None = None) -> int:
     description_paths = tuple(args.descriptions or DEFAULT_DESCRIPTIONS)
     report = build_report(
         load_fleet(args.fleet),
-        observed_identities(args.live_db, args.audit_db, args.observed_days),
+        observed_identities(args.live_db, args.audit_db, args.observed_days, as_of=args.as_of),
         load_description_keys(description_paths),
         args.max_examples,
     )
