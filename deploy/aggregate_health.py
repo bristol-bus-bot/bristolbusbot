@@ -2206,7 +2206,7 @@ def plain_issue_area(issue: str) -> str:
         "disk:backup-unmounted": "the backup drive mount",
         "metrics:resource-samples": "Pi resource monitoring",
         "bot:writer-failing": "the AI post writer (recent posts are all plain fallbacks)",
-        "timetable:provisional-holiday-due": "holiday timetables still incomplete within eight weeks",
+        "timetable:provisional-holiday-due": "holiday timetables still incomplete at the review deadline",
         "timetable:operator-missing": "an operator missing from the live timetable",
         "credential:timetable-token-renewal-due": "the GitHub timetable token (renew within 30 days)",
         "credential:timetable-token-expiry": "the GitHub timetable token (expiring within a week, or missing)",
