@@ -36,9 +36,9 @@ OUT_DIR = Path(tempfile.gettempdir()) / "busaudit_first_txc"
 WATCH = {"42", "43", "44", "45"}
 USER_AGENT = "BristolBusBot timetable builder (+https://bristolbuses.live/)"
 MAX_ARCHIVE_BYTES = 512 * 1024 * 1024
-# BODS sometimes serves one broken file for a few minutes. Datasets that fail
-# are left until the others are saved, then tried again after these pauses.
-RETRY_PAUSES_SECONDS = (30, 120)
+# Pauses between tries of one dataset. BODS can serve a broken file for a while
+# (1 January 2027), so the last tries wait minutes, not seconds.
+RETRY_PAUSES_SECONDS = (1, 2, 30, 120)
 
 
 def safe_error(exc):
@@ -145,7 +145,7 @@ def download_archive(session, url, destination):
     part = destination.with_suffix(destination.suffix + ".part")
     part.unlink(missing_ok=True)
     last_error = None
-    for attempt in range(1, 4):
+    for pause in (*RETRY_PAUSES_SECONDS, None):
         total = 0
         try:
             with session.get(url, stream=True, timeout=(30, 180)) as response:
@@ -175,10 +175,10 @@ def download_archive(session, url, destination):
                 requests.RequestException) as exc:
             last_error = exc
             part.unlink(missing_ok=True)
-            if attempt < 3:
-                time.sleep(2 ** (attempt - 1))
+            if pause is not None:
+                time.sleep(pause)
     raise RuntimeError(
-        f"download failed after 3 attempts: {safe_error(last_error)}")
+        f"download failed after {len(RETRY_PAUSES_SECONDS) + 1} attempts: {safe_error(last_error)}")
 
 
 def main():
@@ -208,41 +208,32 @@ def main():
 
     saved = 0
     all_found = set()
-    pending = datasets
-    for pause in (0, *RETRY_PAUSES_SECONDS):
-        if not pending:
-            break
-        if pause:
-            print("Trying the failed datasets again shortly...", flush=True)
-            time.sleep(pause)
-        failed = []
-        for ds in pending:
-            try:
-                ds_id = safe_dataset_id(ds.get("id"))
-                dl = _safe_bods_url(
-                    ds.get("url")
-                    or f"https://{BODS_HOST}/timetable/dataset/{ds_id}/download/"
-                )
-            except ValueError as exc:
-                discard_directory(staging)
-                print(f"ERROR: {exc}")
-                return 1
-            name = safe_output(ds.get("name") or "").strip()
-            separator = "&" if "?" in dl else "?"
-            out = staging / f"fbri_{ds_id}.zip"
-            try:
-                size = download_archive(
-                    session, f"{dl}{separator}api_key={API_KEY}", out)
-            except (RuntimeError, ValueError) as exc:
-                print(f"  [{ds_id}] download failed: {exc}")
-                failed.append(ds)
-                continue
-            found = scan_txc_for_lines(out)
-            all_found |= found
-            saved += 1
-            flag = f"  <-- has 42-45: {sorted(found)}" if found else ""
-            print(f"  [{ds_id}] {name[:50]:50}  {size//1024:>6} KB{flag}")
-        pending = failed
+    for ds in datasets:
+        try:
+            ds_id = safe_dataset_id(ds.get("id"))
+            dl = _safe_bods_url(
+                ds.get("url")
+                or f"https://{BODS_HOST}/timetable/dataset/{ds_id}/download/"
+            )
+        except ValueError as exc:
+            discard_directory(staging)
+            print(f"ERROR: {exc}")
+            return 1
+        name = safe_output(ds.get("name") or "").strip()
+        separator = "&" if "?" in dl else "?"
+        out = staging / f"fbri_{ds_id}.zip"
+        try:
+            size = download_archive(
+                session, f"{dl}{separator}api_key={API_KEY}", out)
+        except (RuntimeError, ValueError) as exc:
+            discard_directory(staging)
+            print(f"  [{ds_id}] download failed: {exc}")
+            return 1
+        found = scan_txc_for_lines(out)
+        all_found |= found
+        saved += 1
+        flag = f"  <-- has 42-45: {sorted(found)}" if found else ""
+        print(f"  [{ds_id}] {name[:50]:50}  {size//1024:>6} KB{flag}")
 
     if saved != len(datasets):
         discard_directory(staging)

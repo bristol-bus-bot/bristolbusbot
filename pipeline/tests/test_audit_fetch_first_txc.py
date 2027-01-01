@@ -143,31 +143,44 @@ def test_main_returns_nonzero_and_cleans_staging_on_unsafe_next_url(tmp_path, mo
         f".{destination.name}.new-{first_txc.os.getpid()}").exists()
 
 
-@pytest.mark.parametrize("bad_attempts,expected", [(1, 0), (2, 0), (3, 1)])
-def test_a_broken_dataset_is_retried_after_the_others(tmp_path, monkeypatch, capsys, bad_attempts, expected):
-    destination = tmp_path / "first-txc"
-    monkeypatch.setattr(first_txc, "API_KEY", "secret-key")
-    monkeypatch.setattr(first_txc, "OUT_DIR", destination)
-    monkeypatch.setattr(first_txc, "list_datasets", lambda _session: [{"id": 10}, {"id": 20}])
+class _FakeDownload:
+    def __init__(self, body: bytes):
+        self.body = body
+        self.headers = {"Content-Length": str(len(body))}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args) -> None:
+        return None
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def iter_content(self, chunk_size: int):
+        yield self.body
+
+
+@pytest.mark.parametrize("broken,succeeds", [(1, True), (4, True), (5, False)])
+def test_a_broken_archive_is_retried_with_longer_pauses(tmp_path, monkeypatch, broken, succeeds):
+    good = tmp_path / "good.zip"
+    with zipfile.ZipFile(good, "w") as archive:
+        archive.writestr("source.xml", "<TransXChange />")
+    bodies = [b"<html>error</html>"] * broken + [good.read_bytes()]
+
+    class Session:
+        def get(self, _url, **_kwargs):
+            return _FakeDownload(bodies.pop(0))
+
     pauses: list[int] = []
     monkeypatch.setattr(first_txc.time, "sleep", pauses.append)
-    order: list[str] = []
-
-    def fake_download(_session, _url, output):
-        order.append(output.stem)
-        if output.stem == "fbri_10" and order.count("fbri_10") <= bad_attempts:
-            raise RuntimeError("download failed after 3 attempts: BadZipFile")
-        with zipfile.ZipFile(output, "w") as archive:
-            archive.writestr("source.xml", "<TransXChange />")
-        return output.stat().st_size
-
-    monkeypatch.setattr(first_txc, "download_archive", fake_download)
-
-    assert first_txc.main() == expected
-    assert order == ["fbri_10", "fbri_20"] + ["fbri_10"] * min(bad_attempts, 2)
-    assert pauses == [30, 120][:bad_attempts]
-    if expected:
-        assert not destination.exists()
-        assert "not every listed" in capsys.readouterr().out
+    out = tmp_path / "out.zip"
+    url = "https://data.bus-data.dft.gov.uk/timetable/dataset/10/download/"
+    if succeeds:
+        assert first_txc.download_archive(Session(), url, out) == good.stat().st_size
+        assert out.read_bytes() == good.read_bytes()
     else:
-        assert sorted(path.name for path in destination.iterdir()) == ["fbri_10.zip", "fbri_20.zip"]
+        with pytest.raises(RuntimeError, match="after 5 attempts: BadZipFile"):
+            first_txc.download_archive(Session(), url, out)
+        assert not out.exists()
+    assert pauses == [1, 2, 30, 120][:broken]
