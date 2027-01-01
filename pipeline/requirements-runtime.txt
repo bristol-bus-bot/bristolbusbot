@@ -1,4 +1,4 @@
 python-dateutil==4.0.0
-python-dotenv==1.2.4
+python-dotenv==1.2.5
 requests==2.34.2
-reportlab==5.1.2
+reportlab==5.2.0
