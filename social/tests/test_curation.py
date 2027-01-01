@@ -180,7 +180,7 @@ def message(ts="1.000", user="U-TOM", text=None):
 
 
 def test_post_link_parser_requires_exactly_one_bsky_post_link():
-    parsed = curation.parse_post_link(f"<https://bsky.app/profile/bristolbusbot.live/post/abc123|post>")
+    parsed = curation.parse_post_link("<https://bsky.app/profile/bristolbusbot.live/post/abc123|post>")
     assert parsed.actor == "bristolbusbot.live"
     assert parsed.rkey == "abc123"
     duplicated_label = curation.parse_post_link(f"<{URL}|{URL}>")
