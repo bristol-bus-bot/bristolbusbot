@@ -57,6 +57,7 @@ test('processEventCollector posts until daily limit then keeps clearing subseque
     appState,
   );
 
+  manager.setObservationValidator(() => true);
   appState.addBusEvents([makeEvent(10)]);
   await manager.processEventCollector();
   assert.equal(appState.postsTodayCount, 1);
