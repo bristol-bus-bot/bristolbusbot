@@ -1,4 +1,5 @@
 import json
+from datetime import date
 import sqlite3
 import sys
 from pathlib import Path
@@ -42,7 +43,7 @@ def databases(tmp_path):
         "CREATE TABLE timepoint_observations "
         "(service_date TEXT, operator TEXT, vehicle_ref TEXT)")
     connection.executemany(
-        "INSERT INTO timepoint_observations VALUES (date('now'), ?, ?)",
+        "INSERT INTO timepoint_observations VALUES (strftime('%Y%m%d', 'now'), ?, ?)",
         [("OPAA", "OPAA-101"), ("OPBB", "OPBB-101")],
     )
     connection.commit()
@@ -136,6 +137,48 @@ def test_old_audit_rows_are_outside_the_observation_window(tmp_path):
     observed = identity_audit.observed_identities(live, audit, observed_days=7)
 
     assert ("OLD", "OLD-1") not in observed
+
+
+def test_audit_dates_are_exact_and_live_records_are_independent(tmp_path, capsys):
+    live, audit = databases(tmp_path)
+    with sqlite3.connect(audit) as db:
+        db.execute("DELETE FROM timepoint_observations")
+        db.executemany("INSERT INTO timepoint_observations VALUES (?, ?, ?)", [
+            ("20240101", "OPAA", "stale"),
+            ("20240227", "OPAA", "OPAA-101"),
+            ("20240227", "OPAA", "before"),
+            ("20240228", "OPAA", "123"),
+            ("20240229", "OPBB", "123"),
+            ("20240229", "OPBB", "123"),
+            ("20240230", "OPAA", "invalid"),
+            ("20240301", "OPAA", "last"),
+            ("20240301", "OPAA", "  "),
+            ("20240302", "OPAA", "future"),
+        ])
+    end = date(2024, 3, 1)
+    observed = identity_audit.observed_identities(live, audit, 3, as_of=end)
+    assert observed == {("OPAA", "OPAA-101"), ("OPBB", "OPBB-101"),
+                        ("OPAA", "AA11_AAA"), ("OPCC", "OPCC-999"),
+                        ("OPAA", "123"), ("OPBB", "123"), ("OPAA", "last")}
+    fleet = tmp_path / "fleet.json"
+    fleet.write_text(json.dumps([record("OPAA", "123", "AA11AAA")]), encoding="utf-8")
+    assert identity_audit.main(["--live-db", str(live), "--audit-db", str(audit),
+                                "--fleet", str(fleet), "--descriptions", str(tmp_path / "none"),
+                                "--observed-days", "3", "--as-of", end.isoformat()]) == 0
+    assert json.loads(capsys.readouterr().out)["observed"]["identities"] == len(observed)
+
+
+def test_default_window_covers_56_dates_over_new_year(tmp_path):
+    live, audit = databases(tmp_path)
+    with sqlite3.connect(live) as db:
+        db.execute("DELETE FROM vehicles")
+    with sqlite3.connect(audit) as db:
+        db.execute("DELETE FROM timepoint_observations")
+        db.executemany("INSERT INTO timepoint_observations VALUES (?, 'OP', ?)",
+                       [(day, day) for day in ("20261106", "20261107", "20261231",
+                                              "20270101", "20270102")])
+    assert identity_audit.observed_identities(live, audit, as_of=date(2027, 1, 1)) == {
+        ("OP", "20261107"), ("OP", "20261231"), ("OP", "20270101")}
 
 
 def test_loaders_fail_closed_without_printing_description_text(tmp_path):
